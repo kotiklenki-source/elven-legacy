@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#090b10">
+<title>Elven Legacy: Rift Awakening</title>
+<link rel="stylesheet" href="/static/css/style.css?v=8">
+</head>
+<body>
+<header id="hud"></header>
+
+<section id="battleScreen" class="battle-screen" hidden>
+  <div class="screen-head">
+    <div>
+      <b id="battleTitle">Бой</b>
+      <div class="muted" id="battleStatus"></div>
+    </div>
+    <button class="btn btn-ghost btn-sm" style="margin:0" onclick="closeBattle()">← Назад</button>
+  </div>
+  <div class="battlefield" id="battleField">
+    <div class="team-col" id="battleAllies"></div>
+    <div class="team-col" id="battleEnemies"></div>
+  </div>
+  <div class="potion-row" id="potionRow"></div>
+  <div class="log-box" id="battleLog"></div>
+  <div id="battleSummary"></div>
+</section>
+
+<main id="view"></main>
+<nav class="nav-bar" id="nav"></nav>
+<div id="toasts"></div>
+
+<script src="/static/js/data.js?v=8"></script>
+<script src="/static/js/game.js?v=8"></script>
+</body>
+</html>

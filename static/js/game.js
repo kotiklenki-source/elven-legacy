@@ -1,0 +1,1955 @@
+'use strict';
+/* Elven Legacy: Rift Awakening — игровая логика (v3 Xaos Edition) */
+
+const SAVE_KEY = 'elven_legacy_v3';
+const $ = id => document.getElementById(id);
+const fmt = n => Math.floor(n).toLocaleString('ru-RU');
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const UNIT = id => UNITS.find(u => u.id === id);
+const rndInt = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/* ============ СОСТОЯНИЕ ============ */
+let state;
+const ui = {
+  tab: 'citadel',
+  heroSub: 'training',
+  clanEmblem: '🦅',
+  chapter: 0,
+  cityFilter: 'all',
+  armyFilter: 'all',
+  cardId: null,
+  trainMult: 1,
+  huntLootHtml: '',
+  riftLevel: { frost: 0, infernal: 0, ancient: 0, void: 0 }
+};
+
+function newCard() {
+  return { level: 1, xp: 0, stars: 1, dupes: 0, polish: 0, talents: {}, element: 'common', awakened: ['common'] };
+}
+
+function defaultState() {
+  return {
+    player: { level: 1, xp: 0 },
+    energy: BASE_ENERGY,
+    energyTs: Date.now(),
+    gold: 1600,
+    ingots: 8,
+    wood: 180,
+    scrolls: 12,
+    ore: 12,
+    keys: 5,
+    tokens: 0,
+    trophies: 0,
+    potions: { heal: 3, bomb: 2, skin: 2, rage: 2 },
+    training: { stamina: 0, hp: 0, atk: 0, armor: 0, crit: 0 },
+    clan: null,
+    contracts: { frost: 2, infernal: 2, ancient: 2, void: 2 },
+    buildings: { archers: 2, ents: 2 },
+    cards: { arc_t1: newCard(), ent_t1: newCard() },
+    squad: ['ent_t1', 'arc_t1'],
+    campaign: { cleared: 0 },
+    hunt: { cleared: {} },
+    arena: { opponents: null, wins: 0, losses: 0 }
+  };
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return defaultState();
+    const p = JSON.parse(raw), d = defaultState();
+    const s = Object.assign(d, p);
+    s.player = Object.assign(defaultState().player, p.player);
+    s.contracts = Object.assign(defaultState().contracts, p.contracts);
+    s.buildings = Object.assign(defaultState().buildings, p.buildings);
+    s.campaign = Object.assign(defaultState().campaign, p.campaign);
+    s.hunt = Object.assign(defaultState().hunt, p.hunt);
+    s.hunt.cleared = Object.assign({}, (p.hunt && p.hunt.cleared) || {});
+    s.arena = Object.assign(defaultState().arena, p.arena);
+    s.potions = Object.assign(defaultState().potions, p.potions);
+    s.training = Object.assign(defaultState().training, p.training);
+    s.training.crit = clamp(s.training.crit || 0, 0, MAX_CRIT_TRAINING);
+    s.wood = typeof p.wood === 'number' ? p.wood : 180;
+    s.ingots = typeof p.ingots === 'number' ? p.ingots : (typeof p.gems === 'number' ? p.gems : 8);
+    s.clan = p.clan ? Object.assign({ level: 1, xp: 0, contrib: 0, donatedToday: 0, lastDay: '' }, p.clan) : null;
+    const maxEn = maxEnergyAt(s.player.level, s.training.stamina || 0);
+    s.energy = typeof p.energy === 'number' ? clamp(p.energy, 0, maxEn) : maxEn;
+    s.energyTs = typeof p.energyTs === 'number' ? p.energyTs : Date.now();
+    const clearedCh = Math.floor(((s.campaign && s.campaign.cleared) || 0) / STAGES_PER_CHAPTER);
+    s.cards = {};
+    Object.keys(p.cards || {}).forEach(k => {
+      const u = UNIT(k);
+      if (u && clearedCh >= (u.reqChapter || 0)) s.cards[k] = Object.assign(newCard(), p.cards[k]);
+    });
+    if (!s.cards.arc_t1) s.cards.arc_t1 = newCard();
+    if (!s.cards.ent_t1) s.cards.ent_t1 = newCard();
+    s.squad = (p.squad || []).filter(id => s.cards[id]).slice(0, maxSquadSlots(s.player.level));
+    if (!s.squad.length) s.squad = ['ent_t1', 'arc_t1'];
+    return s;
+  } catch (e) {
+    return defaultState();
+  }
+}
+
+function save() {
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+}
+
+/* ============ ЭНЕРГИЯ (безлимитная Выносливость +5 за Ур. Лорда, ускорение регенерации) ============ */
+function maxEnergyAt(accLvl, stamLvl) {
+  return BASE_ENERGY + Math.max(0, (accLvl || 1) - 1) * ENERGY_PER_ACC_LVL + (effLevels(stamLvl || 0) * 10);
+}
+function getMaxEnergy() {
+  return maxEnergyAt(state.player.level, (state.training && state.training.stamina) || 0);
+}
+function getEnergyRegenSec() {
+  const st = (state.training && state.training.stamina) || 0;
+  return Math.max(2, +(ENERGY_REGEN_SEC / (1 + st * 0.08)).toFixed(1));
+}
+function syncEnergy() {
+  if (!state) return 0;
+  const now = Date.now(), maxEn = getMaxEnergy();
+  if (state.energy >= maxEn) {
+    state.energy = maxEn;
+    state.energyTs = now;
+    return 0;
+  }
+  const stepMs = Math.round(getEnergyRegenSec() * 1000);
+  const elapsed = Math.max(0, now - (state.energyTs || now));
+  if (elapsed >= stepMs) {
+    const gain = Math.floor(elapsed / stepMs);
+    state.energy = Math.min(maxEn, state.energy + gain);
+    state.energyTs = state.energy >= maxEn ? now : state.energyTs + gain * stepMs;
+    save();
+  }
+  return state.energy >= maxEn ? 0 : Math.max(1, Math.ceil((stepMs - (now - state.energyTs)) / 1000));
+}
+
+function spendEnergy(n) {
+  syncEnergy();
+  if (state.energy < n) {
+    toast(`⚡ Недостаточно энергии (нужно ${n} ⚡, у тебя ${state.energy} ⚡)`, 'no_energy');
+    return false;
+  }
+  if (state.energy >= getMaxEnergy()) state.energyTs = Date.now();
+  state.energy -= n;
+  save();
+  return true;
+}
+
+/* ============ COMBO-ТОСТЫ (группировка x2/x5/x10, макс. 2 одновременно, таймер 2с) ============ */
+const activeToasts = [];
+function toast(msg, key, steps) {
+  const k = key || msg;
+  const add = typeof steps === 'number' && steps > 0 ? steps : 1;
+  const wrap = $('toasts');
+  if (!wrap) return;
+
+  const existing = activeToasts.find(t => t.key === k);
+  if (existing) {
+    existing.count += add;
+    existing.el.innerHTML = rich(msg) + (existing.count > 1 ? ` <span class="combo-badge">x${existing.count}</span>` : '');
+    existing.el.classList.remove('pop');
+    void existing.el.offsetWidth;
+    existing.el.classList.add('pop');
+    clearTimeout(existing.timer);
+    existing.timer = setTimeout(() => removeToast(existing), 2000);
+    return;
+  }
+
+  while (activeToasts.length >= 2) {
+    removeToast(activeToasts[0]);
+  }
+
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = rich(msg) + (add > 1 ? ` <span class="combo-badge">x${add}</span>` : '');
+  wrap.appendChild(el);
+
+  const entry = { key: k, count: add, el, timer: null };
+  entry.timer = setTimeout(() => removeToast(entry), 2000);
+  activeToasts.push(entry);
+}
+
+function removeToast(entry) {
+  clearTimeout(entry.timer);
+  const idx = activeToasts.indexOf(entry);
+  if (idx >= 0) activeToasts.splice(idx, 1);
+  if (entry.el && entry.el.parentNode) entry.el.remove();
+}
+
+/* ============ ФОРМУЛЫ И ТРЕНИРОВКА ЛОРДА ============ */
+const accountXpNeed = lvl => 80 + lvl * 40;
+const cardXpNeed = lvl => 40 + lvl * 20;
+const lvlScrollCost = lvl => 1 + Math.floor(lvl / 4);
+const lvlGoldCost = lvl => 30 * lvl;
+const polishCost = p => 3 + p * 2;
+const upgradeCost = lvl => lvl * 350;
+const upgradeWood = lvl => lvl * 80;
+const maxSquadSlots = (lvl = state.player.level) => lvl >= 6 ? 5 : (lvl >= 3 ? 4 : 3);
+const cardRarity = c => CARD_RARITIES[clamp((c && c.stars) || 1, 1, 5)];
+const starLevelCap = stars => (CARD_RARITIES[clamp(stars || 1, 1, 5)]).maxLvl;
+const accountCardCap = (lvl = state.player.level) => Math.min(MAX_LEVEL, lvl * 10);
+const cardLevelCap = card => Math.min(starLevelCap(card.stars), accountCardCap());
+const ascendGoldCost = (u, stars) => Math.round((CARD_RARITIES[stars].nextGoldBase || 0) * (1 + (u.tier - 1) * 0.35));
+const rarityBadge = (rank, full) => {
+  const r = CARD_RARITIES[clamp(rank || 1, 1, 5)];
+  return `<span class="rar-badge rar-b-${r.rank}">${r.dot} ${full ? r.name : r.short}</span>`;
+};
+const clanBonusPct = () => state.clan ? state.clan.level * 4 : 0;
+const clanMult = () => 1 + clanBonusPct() / 100;
+const clanXpNeed = lvl => 120 * lvl;
+
+/* Прогресс 20 глав Похода и разблокировка карточек юнитов */
+function chaptersClearedCount() {
+  return Math.floor((state.campaign.cleared || 0) / STAGES_PER_CHAPTER);
+}
+function currentCampaignChapter() {
+  return clamp(chaptersClearedCount(), 0, CAMPAIGN_CHAPTERS.length - 1);
+}
+function isUnitChapterUnlocked(u) {
+  return u && chaptersClearedCount() >= (u.reqChapter || 0);
+}
+function unlockedUnitTier() {
+  let mx = 1;
+  UNITS.forEach(u => { if (isUnitChapterUnlocked(u) && u.tier > mx) mx = u.tier; });
+  return mx;
+}
+
+/* Эффективное число единиц прокачки с учётом ×2 прироста на каждом 5-м уровне (5, 10, 15...) */
+const effLevels = lvl => lvl + Math.floor(lvl / 5);
+
+/* Схема «4 за Золото + 5-й за Золотые слитки» с поддержкой мульти-прокачки x1 / x5 / x10 */
+function singleStepTrainingCost(st, targetLvl) {
+  if (targetLvl % 5 === 0) {
+    const baseIngot = st.key === 'crit' ? 2 : 1;
+    return { gold: 0, ingots: baseIngot + Math.floor((targetLvl - 5) / 25), milestone: true };
+  }
+  return { gold: st.baseGold + targetLvl * st.stepGold, ingots: 0, milestone: false };
+}
+
+function calcTrainingPlan(key, mult) {
+  const st = TRAINING_STATS.find(x => x.key === key);
+  const cur = state.training[key] || 0;
+  const maxSteps = st.cap === Infinity ? mult : Math.max(0, Math.min(mult, st.cap - cur));
+  if (maxSteps <= 0) {
+    return { cur, steps: 0, target: cur, gold: 0, ingots: 0, milestones: 0, maxed: true };
+  }
+  let gold = 0, ingots = 0, milestones = 0;
+  for (let i = 1; i <= maxSteps; i++) {
+    const step = singleStepTrainingCost(st, cur + i);
+    gold += step.gold;
+    ingots += step.ingots;
+    if (step.milestone) milestones++;
+  }
+  return { cur, steps: maxSteps, target: cur + maxSteps, gold, ingots, milestones, maxed: false };
+}
+
+function leagueOf(t) {
+  let l = LEAGUES[0];
+  LEAGUES.forEach(x => { if (t >= x.min) l = x; });
+  return l;
+}
+
+function emptyFx() {
+  return { critDmg: 0, doubleShot: 0, armorPen: 0, atkPct: 0, hpPct: 0, thorns: 0, dmgReduce: 0, healAura: 0, critChance: 0, lifesteal: 0, regen: 0, allyHeal: 0 };
+}
+function addFx(fx, o) { for (const k in o) fx[k] = (fx[k] || 0) + o[k]; }
+function cardFx(unit, card) {
+  const fx = emptyFx();
+  addFx(fx, ELEMENTS[card.element].fx);
+  TALENT_TIERS.forEach(t => {
+    if (card.level >= t && card.talents[t]) {
+      const tl = TALENTS[unit.cls][t].find(x => x.id === card.talents[t]);
+      if (tl) addFx(fx, tl.fx);
+    }
+  });
+  return fx;
+}
+
+/* Внимание: crit НЕ режется на 90%! Всё сверх 100% (1.0) превращается в шанс 💥 Сверхкрита (+50% к крит. множителю) */
+function makeFighter(unit, element, hp, atk, armor, crit, fx, uid) {
+  const el = ELEMENTS[element];
+  const maxHp = Math.round(hp * (1 + fx.hpPct));
+  return {
+    uid, unitId: unit.id, name: unit.name, file: unit.file, cls: unit.cls, tier: unit.tier,
+    element, suffix: el.suffix, color: el.color, strongVs: el.strongVs,
+    maxHp, hp: maxHp, atk: Math.round(atk * (1 + fx.atkPct)), armor: Math.round(armor),
+    crit: Math.max(0, crit + fx.critChance), critDmg: 1.5 + fx.critDmg,
+    doubleShot: fx.doubleShot, armorPen: fx.armorPen, thorns: fx.thorns,
+    dmgReduce: Math.min(0.75, fx.dmgReduce), healAura: fx.healAura,
+    lifesteal: fx.lifesteal, regen: fx.regen, allyHeal: fx.allyHeal
+  };
+}
+
+function buildLord() {
+  const p = state.player, tr = state.training;
+  const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65;
+  const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12;
+  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5;
+  const crit = 0.08 + tr.crit * 0.005;
+  const fx = emptyFx();
+  fx.regen = 0.03;
+  fx.critDmg = effLevels(tr.crit) * 0.02;
+  const pseudoUnit = { id: 'lord', name: '👑 Эльфийский Лорд', file: 'archers_t7_eternal_hunt_lord', cls: 'archers', tier: 7 };
+  return makeFighter(pseudoUnit, 'ancient', hp, atk, armor, crit, fx, 'lord');
+}
+
+function buildAlly(unitId) {
+  const unit = UNIT(unitId), c = state.cards[unitId], tr = state.training, rar = cardRarity(c);
+  const base = (1 + 0.08 * (c.level - 1)) * rar.mult * ELEMENTS[c.element].mult;
+  const fx = cardFx(unit, c);
+  fx.critDmg += effLevels(tr.crit) * 0.02;
+  const f = makeFighter(
+    unit, c.element,
+    unit.hp * base + effLevels(tr.hp) * 20,
+    unit.atk * base * (1 + 0.03 * c.polish) + effLevels(tr.atk) * 4,
+    unit.armor + 2 * c.polish + effLevels(tr.armor) * 2,
+    0.05 + 0.01 * c.polish + tr.crit * 0.005,
+    fx, unitId
+  );
+  f.rarityRank = rar.rank;
+  return f;
+}
+
+function makeEnemy(unit, element, scale, mods) {
+  mods = mods || {};
+  const base = scale * ELEMENTS[element].mult;
+  const f = makeFighter(
+    unit, element,
+    unit.hp * base * (mods.hp || 1),
+    unit.atk * base * (mods.atk || 1),
+    mods.armor != null ? mods.armor : unit.armor,
+    0.05,
+    Object.assign(emptyFx(), ELEMENTS[element].fx),
+    unit.id
+  );
+  if (mods.name) f.name = mods.name;
+  return f;
+}
+
+const power = f => Math.round(f.maxHp * 0.25 + f.atk * 3 + f.armor * 2 + Math.min(1.5, f.crit) * 40);
+const squadPower = () => state.squad.reduce((s, id) => s + power(buildAlly(id)), 0);
+const lordPower = () => power(buildLord());
+
+function formatCritStat(critVal, critDmg) {
+  const pct = Math.round(critVal * 100);
+  if (pct <= 100) return `${pct}% ×${critDmg.toFixed(2)}`;
+  return `100% (+${pct - 100}% 💥Сверх) ×${critDmg.toFixed(2)}`;
+}
+
+/* ============ БОЕВАЯ СИСТЕМА (Поддержка 1v1 Лорда и 5v5 Отряда + Сверхкрит) ============ */
+const alive = l => l.filter(f => f.hp > 0);
+
+function weightedPick(list) {
+  const w = list.map(f => f.cls === 'ents' ? 2.5 : 1), sum = w.reduce((x, y) => x + y, 0);
+  let r = Math.random() * sum;
+  for (let i = 0; i < list.length; i++) { r -= w[i]; if (r <= 0) return list[i]; }
+  return list[list.length - 1];
+}
+
+function strike(f, t, B, second) {
+  const mates = alive(f.side === 'a' ? B.allies : B.enemies);
+  let d = f.atk * (0.9 + Math.random() * 0.2), tags = '';
+  if (f.side === 'a' && B.rageOn) d *= 1.35;
+  if (f.strongVs && f.strongVs === t.element && !(f.side === 'e' && B.opts.enemyNoCounter)) {
+    d *= 1.5; tags += ' 🔺стихия';
+  }
+  /* Защита от перелива крита (>100% -> шанс 💥 Сверхкрита: +50% к множителю крит. урона) */
+  if (f.crit >= 1 || Math.random() < f.crit) {
+    const superChance = Math.max(0, f.crit - 1);
+    if (superChance > 0 && (superChance >= 1 || Math.random() < superChance)) {
+      d *= (f.critDmg + 0.5);
+      tags += ' <b style="color:#fb7185">💥 Сверхкрит!</b>';
+    } else {
+      d *= f.critDmg;
+      tags += ' 💥крит';
+    }
+  }
+  d *= 100 / (100 + t.armor * (1 - f.armorPen));
+  d *= (1 - t.dmgReduce);
+  if (f.side === 'e' && t.uid === 'lord' && B.stoneSkin > 0) {
+    d *= 0.5;
+    B.stoneSkin--;
+    tags += ' <span style="color:#bae6fd">🪨Кам.кожа −50%</span>';
+  }
+  d = Math.max(1, Math.round(d));
+  t.hp -= d;
+  if (second) tags += ' ⚡двойной';
+  if (t.thorns && t.hp > 0) {
+    const r = Math.round(d * t.thorns);
+    f.hp -= r;
+    tags += ` 🌵−${r}`;
+  }
+  if (f.lifesteal) f.hp = Math.min(f.maxHp, f.hp + d * f.lifesteal);
+  if (f.allyHeal) {
+    const wm = mates.sort((x, y) => x.hp / x.maxHp - y.hp / y.maxHp)[0];
+    if (wm) wm.hp = Math.min(wm.maxHp, wm.hp + d * f.allyHeal);
+  }
+  return `<span style="color:${f.side === 'a' ? '#86efac' : '#fca5a5'}">${f.name}</span> → ${t.name}: <b>${d}</b>${tags}${t.hp <= 0 ? ' ☠' : ''}${f.hp <= 0 ? ' (погиб от шипов ☠)' : ''}`;
+}
+
+function* roundGen(B) {
+  B.round++; B.waveRounds++;
+  B.rageOn = B.rageNext; B.rageNext = false;
+  yield { text: `<b style="color:#64748b">— Раунд ${B.round} —</b>${B.rageOn ? ' <span style="color:#f97316">🔥 Ярость: +35% урона в этот ход</span>' : ''}` };
+  for (const side of ['a', 'e']) {
+    const group = side === 'a' ? B.allies : B.enemies;
+    for (const f of group) {
+      if (f.hp <= 0) continue;
+      if (!alive(side === 'a' ? B.enemies : B.allies).length) return;
+      const mates = alive(group);
+      if (f.regen && f.hp < f.maxHp) f.hp = Math.min(f.maxHp, f.hp + f.maxHp * f.regen);
+      if (f.healAura) mates.forEach(m => m.hp = Math.min(m.maxHp, m.hp + m.maxHp * f.healAura));
+      const shots = 1 + (Math.random() < f.doubleShot ? 1 : 0);
+      for (let k = 0; k < shots && f.hp > 0; k++) {
+        const foes = alive(side === 'a' ? B.enemies : B.allies);
+        if (!foes.length) break;
+        let t;
+        if (side === 'a') {
+          if (!B.focus || B.focus.hp <= 0) B.focus = foes[0];
+          t = B.focus;
+        } else {
+          t = weightedPick(foes);
+        }
+        yield { text: strike(f, t, B, k === 1) };
+      }
+    }
+  }
+}
+
+/* ============ ОПЫТ АККАУНТА И КАРТОЧЕК ============ */
+function addAccountXp(n) {
+  const p = state.player;
+  p.xp += n;
+  let ups = 0;
+  while (p.xp >= accountXpNeed(p.level)) {
+    p.xp -= accountXpNeed(p.level);
+    p.level++;
+    ups++;
+    state.gold += 250;
+    state.keys += 1;
+    state.ingots += 2;
+    state.energy = getMaxEnergy();
+    state.energyTs = Date.now();
+  }
+  if (ups) {
+    toast(`🎉 Уровень Лорда ${p.level}! Макс. энергия +${ups * ENERGY_PER_ACC_LVL} (${getMaxEnergy()} ⚡), +${ups * 250} 🪙, +${ups * 2} 🟨`, 'lvl_up', ups);
+  }
+  return ups;
+}
+
+function addCardXp(id, n) {
+  const c = state.cards[id];
+  if (!c) return 0;
+  const cap = cardLevelCap(c);
+  if (c.level >= cap) return 0;
+  let ups = 0;
+  c.xp += n;
+  while (c.level < cap && c.xp >= cardXpNeed(c.level)) {
+    c.xp -= cardXpNeed(c.level);
+    c.level++;
+    ups++;
+  }
+  if (c.level >= cap) c.xp = 0;
+  return ups;
+}
+function giveSquadXp(n) {
+  let ups = 0;
+  state.squad.forEach(id => { ups += addCardXp(id, n); });
+  return ups;
+}
+
+function rollConsumableDrops(chanceMul) {
+  const m = chanceMul || 1;
+  const got = [];
+  if (Math.random() < 0.28 * m) { state.potions.heal++; got.push('+1 🧪'); }
+  if (Math.random() < 0.22 * m) { state.potions.bomb++; got.push('+1 💣'); }
+  if (Math.random() < 0.20 * m) { state.potions.skin++; got.push('+1 🪨'); }
+  if (Math.random() < 0.18 * m) { state.potions.rage++; got.push('+1 ⚗️'); }
+  return got;
+}
+
+/* ============ ПОХОД (ДУЭЛЬ ЛОРДА 1 НА 1) ============ */
+function stageInfo(g) {
+  const ch = Math.floor(g / STAGES_PER_CHAPTER), n = g % STAGES_PER_CHAPTER;
+  const chap = CAMPAIGN_CHAPTERS[ch], foe = chap.foes[n];
+  return { g, ch, n, id: `${ch + 1}-${n + 1}`, chap, foe, boss: !!foe.boss };
+}
+
+function buildCampaignFoe(g) {
+  const si = stageInfo(g), foe = si.foe, el = ELEMENTS[foe.el];
+  const fx = emptyFx();
+  addFx(fx, el.fx);
+  return {
+    uid: 'foe_' + g, unitId: foe.file, name: (si.boss ? '👹 ' : '') + foe.name,
+    file: foe.file, cls: foe.cls, tier: si.ch + 1,
+    element: foe.el, suffix: el.suffix, color: el.color, strongVs: null,
+    maxHp: foe.hp, hp: foe.hp, atk: foe.atk, armor: foe.armor,
+    crit: si.boss ? 0.12 : 0.06, critDmg: 1.5,
+    doubleShot: 0, armorPen: 0, thorns: 0, dmgReduce: 0, healAura: 0,
+    lifesteal: fx.lifesteal || 0, regen: 0, allyHeal: 0
+  };
+}
+
+function campaignRewards(g) {
+  const si = stageInfo(g), b = (si.boss ? 1.6 : 1) * clanMult();
+  return {
+    gold: Math.round((150 + g * 55) * b),
+    xp: Math.round((40 + g * 12) * b),
+    wood: Math.round((25 + g * 8) * (si.boss ? 1.6 : 1)),
+    ore: Math.max(1, Math.round((2 + Math.floor(g / 2)) * (si.boss ? 1.6 : 1))),
+    ingots: si.boss ? si.chap.ingots : 0
+  };
+}
+
+function fightCampaign(g) {
+  if (g > state.campaign.cleared || g >= TOTAL_STAGES) return;
+  if (!spendEnergy(CAMPAIGN_ENERGY_COST)) return;
+  renderHUD();
+  const si = stageInfo(g), lord = buildLord(), foe = buildCampaignFoe(g);
+  startBattle(`🐺 Поход ${si.id}: ${foe.name}`, [lord], [[foe]], { mode: 'lord', enemyNoCounter: true }, res => {
+    if (res.win) {
+      const r = campaignRewards(g), first = g === state.campaign.cleared;
+      state.gold += r.gold; state.wood += r.wood; state.ore += r.ore;
+      if (first) state.campaign.cleared++;
+      ui.chapter = currentCampaignChapter();
+      const ingotGain = si.boss ? (first ? r.ingots : 1) : 0;
+      state.ingots += ingotGain;
+      let extraBossLoot = '';
+      let unlockMsg = '';
+      if (first && si.boss) {
+        if (si.chap.unlockUnitId) {
+          const uu = UNIT(si.chap.unlockUnitId);
+          unlockMsg = `<br>🔓 <b style="color:#fde047">Глава ${si.chap.num} пройдена! Открыта карточка: ${uu.name} (T${uu.tier}) — доступна в Городе!</b>`;
+        } else {
+          const cEl = AWAKEN_ORDER[si.ch % AWAKEN_ORDER.length];
+          state.contracts[cEl] += 2;
+          state.scrolls += 5;
+          extraBossLoot = ` · +5 📜 · +2 ${ELEMENTS[cEl].emoji}`;
+        }
+      }
+      const drops = rollConsumableDrops(si.boss ? 1.8 : 1);
+      addAccountXp(r.xp);
+      return `<div class="result win"><b>🏆 Лорд одержал победу! (Этап ${si.id})</b><br>` +
+        `+${fmt(r.gold)} 🪙 · +${r.xp} XP · +${r.wood} 🌲 · +${r.ore} ⛏️` +
+        (ingotGain ? ` · <b>+${ingotGain} 🟨 Слитков</b>` : '') +
+        extraBossLoot +
+        (drops.length ? ` · ${drops.join(' ')}` : '') +
+        unlockMsg +
+        `</div>`;
+    }
+    return `<div class="result lose"><b>💀 Лорд пал в дуэли (${si.id})</b><br>Прокачай Здоровье, Атаку и Защиту в «⚡ Тренировке Лорда» или тактически примени 💣 Огненную бомбу и 🪨 Каменную кожу!</div>`;
+  });
+}
+
+/* ============ ОХОТНИЧЬИ УГОДЬЯ (5 НА 5 + БЛИЦ) ============ */
+function buildHuntWave(idx) {
+  const loc = HUNT_LOCATIONS[idx];
+  const wave = [];
+  for (let i = 0; i < 5; i++) {
+    const tier = rndInt(loc.tierRange[0], loc.tierRange[1]);
+    const u = pick(UNITS.filter(x => x.tier === tier));
+    const el = pick(loc.els);
+    wave.push(makeEnemy(u, el, loc.scale));
+  }
+  return wave;
+}
+
+function huntRecPower(idx) {
+  const loc = HUNT_LOCATIONS[idx];
+  const midTier = Math.round((loc.tierRange[0] + loc.tierRange[1]) / 2);
+  const sample = UNITS.filter(x => x.tier === midTier);
+  const avg = sample.reduce((s, u) => s + power(makeEnemy(u, loc.els[0], loc.scale)), 0) / sample.length;
+  return Math.round(avg * 5);
+}
+
+function rollHuntCardDrop(loc) {
+  const pool = UNITS.filter(isUnitChapterUnlocked);
+  if (!pool.length || Math.random() > 0.55) return null;
+  const u = pick(pool);
+  if (!state.cards[u.id]) state.cards[u.id] = newCard();
+  const c = state.cards[u.id];
+  const r = Math.random();
+  if (r < 0.05 && c.stars < 3) {
+    c.stars = 3;
+    return { unit: u, text: `🟣 Эпич. ${u.name}!`, dupes: 0, rare: true };
+  }
+  if (r < 0.16 && c.stars < 2) {
+    c.stars = 2;
+    return { unit: u, text: `🔵 Редк. ${u.name}!`, dupes: 0, rare: true };
+  }
+  const addDup = r < 0.25 ? 2 : 1;
+  c.dupes += addDup;
+  return { unit: u, text: `🃏 ${u.name} +${addDup} дубл.`, dupes: addDup, rare: false };
+}
+
+function awardSingleHuntLoot(loc) {
+  const cm = clanMult();
+  const gold = Math.round(rndInt(loc.gold[0], loc.gold[1]) * cm);
+  const xp = Math.round(loc.xp * cm);
+  const cardXp = Math.round(loc.cardXp * cm);
+  const scrolls = rndInt(loc.scrolls[0], loc.scrolls[1]);
+  const ore = rndInt(loc.ore[0], loc.ore[1]);
+  const wood = rndInt(loc.wood[0], loc.wood[1]);
+  const ingots = Math.random() < loc.ingotChance ? 1 : 0;
+  state.gold += gold; state.scrolls += scrolls; state.ore += ore; state.wood += wood; state.ingots += ingots;
+  const drops = rollConsumableDrops(1.1);
+  const cardDrop = rollHuntCardDrop(loc);
+  addAccountXp(xp);
+  const cardUps = giveSquadXp(cardXp);
+  return { gold, scrolls, ore, wood, ingots, xp, cardXp, cardUps, drops, cardDrop };
+}
+
+function fightHunt(idx) {
+  const loc = HUNT_LOCATIONS[idx];
+  if (state.player.level < loc.reqLvl) return toast(`🔒 Локация откроется на ${loc.reqLvl} ур. аккаунта!`, 'lock_hunt');
+  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  if (!spendEnergy(HUNT_ENERGY_COST)) return;
+  renderHUD();
+  startBattle(`🌲 Охота: ${loc.name}`, state.squad.map(buildAlly), [buildHuntWave(idx)], { mode: 'squad' }, res => {
+    if (res.win) {
+      const first = !state.hunt.cleared[loc.id];
+      state.hunt.cleared[loc.id] = true;
+      const L = awardSingleHuntLoot(loc);
+      return `<div class="result win"><b>🏆 Успешная охота: ${loc.name}!</b><br>` +
+        `+${fmt(L.gold)} 🪙 · +${L.scrolls} 📜 · +${L.ore} ⛏️ · +${L.wood} 🌲 · +${L.xp} XP Лорду · +${L.cardXp} XP картам` +
+        (L.ingots ? ` · <b style="color:#fde047">+${L.ingots} 🟨 Золотой слиток!</b>` : '') +
+        (L.drops.length ? ` · ${L.drops.join(' ')}` : '') +
+        (L.cardDrop ? `<br>🎴 Трофей воина: <b style="color:#d8b4fe">${L.cardDrop.text}</b>` : '') +
+        (first ? `<br>⚡ <b>Открыт Блиц-фарм (x1 / x3) для этой локации!</b>` : '') +
+        `</div>`;
+    }
+    return `<div class="result lose"><b>💀 Отряд отступил из локации «${loc.name}»</b><br>Усиль карточки в «Моей Армии» или прокачай «Тренировку Лорда».</div>`;
+  });
+}
+
+function blitzHunt(idx, times) {
+  const loc = HUNT_LOCATIONS[idx];
+  if (!state.hunt.cleared[loc.id]) return;
+  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  const cost = HUNT_ENERGY_COST * times;
+  if (!spendEnergy(cost)) return;
+
+  const sum = { gold: 0, scrolls: 0, ore: 0, wood: 0, ingots: 0, xp: 0, cardXp: 0, cardUps: 0, drops: {}, cards: [] };
+  for (let i = 0; i < times; i++) {
+    const L = awardSingleHuntLoot(loc);
+    sum.gold += L.gold; sum.scrolls += L.scrolls; sum.ore += L.ore; sum.wood += L.wood;
+    sum.ingots += L.ingots; sum.xp += L.xp; sum.cardXp += L.cardXp; sum.cardUps += L.cardUps;
+    L.drops.forEach(d => {
+      const tok = d.replace('+1 ', '');
+      sum.drops[tok] = (sum.drops[tok] || 0) + 1;
+    });
+    if (L.cardDrop) sum.cards.push(L.cardDrop.text);
+  }
+  const dropStr = Object.keys(sum.drops).map(k => `+${sum.drops[k]} ${k}`).join(' · ');
+  ui.huntLootHtml = `
+    <div class="blitz-box">
+      <b>⚡ Сводка Блица ×${times} — ${loc.icon} ${loc.name} (−${cost} ⚡):</b><br>
+      👑 Опыт аккаунта: <b>+${fmt(sum.xp)} XP</b> · 🃏 Опыт карточкам: <b>+${fmt(sum.cardXp)} XP</b>${sum.cardUps ? ` (⬆️ +${sum.cardUps} ур.)` : ''}<br>
+      Добыча: <b>+${fmt(sum.gold)} 🪙</b> · <b>+${sum.scrolls} 📜</b> · +${sum.ore} ⛏️ · +${sum.wood} 🌲
+      ${dropStr ? ` · ${dropStr}` : ''}
+      ${sum.cards.length ? `<br>🎴 Карты/дубликаты: <b style="color:#d8b4fe">${sum.cards.join(', ')}</b>` : ''}
+      ${sum.ingots ? `<br>🌟 <b style="color:#fde047">Редкая находка: +${sum.ingots} 🟨 Золотой слиток!</b>` : ''}
+    </div>`;
+  save();
+  render();
+  toast(`⚡ Блиц ${loc.name}: +${fmt(sum.gold)} 🪙, +${sum.scrolls} 📜${sum.ingots ? `, +${sum.ingots} 🟨!` : ''}`, 'blitz_' + loc.id, times);
+}
+
+/* ============ АРЕНА И РАЗЛОМЫ (5 НА 5) ============ */
+function genEnemySquad(target, elPicker) {
+  const tiers = state.squad.map(id => UNIT(id).tier);
+  const avg = tiers.length ? Math.round(tiers.reduce((a, b) => a + b, 0) / tiers.length) : 1;
+  const list = [];
+  for (let i = 0; i < 5; i++) {
+    const tier = clamp(avg + rndInt(-1, 1), 1, 7);
+    list.push({ id: pick(UNITS.filter(u => u.tier === tier)).id, el: elPicker(), scale: 1 });
+  }
+  const raw = list.reduce((s, x) => s + power(makeEnemy(UNIT(x.id), x.el, 1)), 0);
+  const sc = clamp(target / raw, 0.2, 14);
+  list.forEach(x => { x.scale = sc; });
+  return list;
+}
+const buildEnemySquad = list => list.map(x => makeEnemy(UNIT(x.id), x.el, x.scale));
+
+function genOpponents() {
+  const my = Math.max(300, squadPower()), names = ARENA_NAMES.slice().sort(() => Math.random() - 0.5);
+  state.arena.opponents = Object.keys(ARENA_KINDS).map((k, i) => {
+    const kind = ARENA_KINDS[k], target = my * kind.power * (0.95 + Math.random() * 0.1);
+    return {
+      kind: k, name: names[i],
+      rating: Math.max(0, state.trophies + kind.ratingOffset + rndInt(-15, 15)),
+      power: Math.round(target),
+      units: genEnemySquad(target, () => pick(ELEMENT_ORDER))
+    };
+  });
+}
+
+function fightArena(i) {
+  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  const opp = state.arena.opponents[i], kind = ARENA_KINDS[opp.kind];
+  startBattle(`⚔️ Арена: ${opp.name} (${kind.label})`, state.squad.map(buildAlly), [buildEnemySquad(opp.units)], { mode: 'squad' }, res => {
+    const before = leagueOf(state.trophies).name;
+    let html;
+    if (res.win) {
+      state.trophies += kind.win; state.tokens += kind.tokens; state.ingots += kind.ingots; state.arena.wins++;
+      const cm = clanMult(), gold = Math.round((160 + kind.power * 150) * cm);
+      state.gold += gold; giveSquadXp(Math.round(25 * cm)); addAccountXp(Math.round(25 * cm));
+      const dr = rollConsumableDrops(0.8);
+      const after = leagueOf(state.trophies);
+      html = `<div class="result win"><b>🏆 Победа над ${opp.name}!</b><br>+${kind.win} 🏆 · +${kind.tokens} 🎖️ · <b>+${kind.ingots} 🟨</b> · +${fmt(gold)} 🪙${dr.length ? ' · ' + dr.join(' ') : ''}${after.name !== before ? `<br>🎉 Новая лига: ${after.emoji} ${after.name}` : ''}</div>`;
+    } else {
+      const loss = Math.min(state.trophies, kind.lose);
+      state.trophies -= loss; state.tokens += 1; state.arena.losses++;
+      html = `<div class="result lose"><b>💀 Поражение от ${opp.name}</b><br>−${loss} 🏆 · +1 🎖️ жетон утешения</div>`;
+    }
+    genOpponents();
+    return html;
+  });
+}
+
+function fightRift(key) {
+  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  if (state.keys < 1) return toast('Нет Ключей Разлома! Их дают уровень Лорда и обмен.', 'no_keys');
+  const lv = RIFT_LEVELS[ui.riftLevel[key]], rift = RIFTS.find(r => r.key === key);
+  state.keys--;
+  const target = Math.max(300, squadPower()) * lv.power;
+  renderHUD();
+  startBattle(`🌀 ${rift.title} — ${lv.name}`, state.squad.map(buildAlly), [buildEnemySquad(genEnemySquad(target, () => key))], { mode: 'squad', enemyNoCounter: true }, res => {
+    if (res.win) {
+      const c = rndInt(lv.contracts[0], lv.contracts[1]);
+      const wd = 35 * (ui.riftLevel[key] + 1);
+      const cm = clanMult(), rg = Math.round(lv.gold * cm);
+      state.contracts[key] += c; state.gold += rg; state.ore += lv.ore; state.wood += wd; state.ingots += 1;
+      addAccountXp(Math.round(25 * cm)); giveSquadXp(Math.round(20 * cm));
+      return `<div class="result win"><b>🏆 ${rift.title} зачищен!</b><br>+${c} ${ELEMENTS[key].emoji} контр. · +${lv.gold} 🪙 · +${lv.ore} ⛏️ · +${wd} 🌲 · +1 🟨</div>`;
+    }
+    return `<div class="result lose"><b>💀 Разлом устоял</b><br>Ключ потрачен. Пробуди юнитов стихии <b>${ELEMENTS[rift.counter].emoji} ${ELEMENTS[rift.counter].name}</b> (+50% урона)!</div>`;
+  });
+}
+
+/* ============ ДЕЙСТВИЯ ПРОКАЧКИ И НАВИГАЦИЯ ============ */
+function go(tab) {
+  if (replay) {
+    if (!replay.done) return toast('Заверши бой или нажми «← Назад» для отступления', 'in_battle');
+    closeBattle(true);
+  }
+  if ((tab === 'arena' || tab === 'rifts') && state.player.level < 3) {
+    return toast('🔒 Режим откроется на 3 уровне аккаунта!', 'lock_lvl3');
+  }
+  ui.cardId = null;
+  if (tab === 'campaign') ui.chapter = currentCampaignChapter();
+  if (tab === 'training') { ui.tab = 'hero'; ui.heroSub = 'training'; }
+  else if (tab === 'army') { ui.tab = 'hero'; ui.heroSub = 'army'; }
+  else { ui.tab = tab; }
+  render();
+  window.scrollTo(0, 0);
+  if (tab === 'campaign') scrollActiveCampaignChip();
+}
+function setHeroSub(sub) {
+  ui.cardId = null;
+  ui.heroSub = sub;
+  render();
+}
+
+function setTrainMult(m) {
+  ui.trainMult = m;
+  render();
+}
+
+function upgradeTraining(key) {
+  syncEnergy();
+  const plan = calcTrainingPlan(key, ui.trainMult);
+  if (plan.maxed) return;
+  if (state.gold < plan.gold || state.ingots < plan.ingots) {
+    return toast('Не хватает Золота 🪙 или Золотых слитков 🟨!', 'no_res_train');
+  }
+  const prevMaxEn = getMaxEnergy();
+  state.gold -= plan.gold;
+  state.ingots -= plan.ingots;
+  state.training[key] = plan.target;
+  if (key === 'stamina') {
+    const gainEn = getMaxEnergy() - prevMaxEn;
+    state.energy = Math.min(getMaxEnergy(), state.energy + gainEn);
+  }
+  save();
+  render();
+  const st = TRAINING_STATS.find(x => x.key === key);
+  toast(`${st.icon} ${st.name}: Ур. ${plan.target}${plan.milestones ? ' (×2 рубеж!)' : ''}`, 'train_' + key, plan.steps);
+}
+
+function upgradeBuilding(key) {
+  const lvl = state.buildings[key], cost = upgradeCost(lvl), wc = upgradeWood(lvl);
+  if (lvl >= 7 || state.gold < cost || state.wood < wc) return;
+  state.gold -= cost; state.wood -= wc; state.buildings[key]++;
+  save(); render();
+  toast(`${CLASSES[key].building}: Ур. ${state.buildings[key]}`, 'bld_' + key, 1);
+}
+
+function recruit(id) {
+  const u = UNIT(id);
+  if (!isUnitChapterUnlocked(u)) return toast(`🔒 Откроется в Походе: Глава ${u.reqChapter}`, 'lock_ch_' + id);
+  if (state.buildings[u.cls] < u.tier || state.gold < u.gold) return;
+  state.gold -= u.gold;
+  const isNew = !state.cards[id];
+  if (isNew) state.cards[id] = newCard();
+  const c = state.cards[id], r = Math.random();
+  let msg = '';
+  if (r < 0.02) {
+    if (c.stars < 4) { c.stars = 4; msg = `🟡 ЛЕГЕНДАРНЫЙ ПРИЗЫВ! ${u.name} сразу Легендарной редкости!`; }
+    else { c.dupes += 6; msg = `🟡 Удачный призыв ${u.name}: +6 дубликатов (всего ${c.dupes})!`; }
+  } else if (r < 0.08) {
+    if (c.stars < 3) { c.stars = 3; msg = `🟣 ЭПИЧЕСКИЙ ПРИЗЫВ! ${u.name} сразу Эпической редкости!`; }
+    else { c.dupes += 4; msg = `🟣 Удачный призыв ${u.name}: +4 дубликата (всего ${c.dupes})!`; }
+  } else if (r < 0.22) {
+    if (c.stars < 2) { c.stars = 2; msg = `🔵 РЕДКИЙ ПРИЗЫВ! ${u.name} сразу Редкой редкости!`; }
+    else { c.dupes += 2; msg = `🔵 Двойной дубликат ${u.name}: +2 шт. (всего ${c.dupes})!`; }
+  } else if (r < 0.42) {
+    const add = isNew ? 1 : 2;
+    c.dupes += add;
+    msg = isNew ? `🟢 Нанят ${u.name} + бонусный дубликат!` : `🃏 Двойной найм ${u.name}: +2 дубл. (всего ${c.dupes})`;
+  } else {
+    if (!isNew) c.dupes += 1;
+    msg = isNew ? `🟢 Открыт воин: ${u.name} (Обычная)!` : `🃏 Дубликат ${u.name} (всего ${c.dupes})`;
+  }
+  save(); render();
+  toast(msg, 'rec_' + id, 1);
+}
+
+function levelUp(id, n) {
+  const c = state.cards[id], sCap = starLevelCap(c.stars), aCap = accountCardCap(), cap = Math.min(sCap, aCap);
+  if (c.level >= cap) {
+    if (c.level >= MAX_LEVEL) return toast('Достигнут абсолютный максимум (300 ур.)!', 'cap_' + id);
+    if (c.level >= sCap) {
+      const nr = CARD_RARITIES[c.stars + 1];
+      return toast(`⬆️ Нужна редкость «${nr.name}» для ${nr.maxLvl} ур.!`, 'cap_star_' + id);
+    }
+    return toast(`🔒 Лимит от уровня Лорда: ${aCap} ур. (Ур. аккаунта × 10)`, 'cap_acc_' + id);
+  }
+  let done = 0;
+  for (let i = 0; i < n && c.level < cap; i++) {
+    const sc = lvlScrollCost(c.level), gc = lvlGoldCost(c.level);
+    if (state.scrolls < sc || state.gold < gc) break;
+    state.scrolls -= sc; state.gold -= gc; c.level++; c.xp = 0; done++;
+  }
+  if (!done) return toast('Не хватает свитков 📜 или золота 🪙', 'no_lvl_res');
+  save(); render();
+  toast(`⬆️ ${UNIT(id).name}: Ур. ${c.level}`, 'card_lvl_' + id, done);
+}
+
+function starUp(id) {
+  const c = state.cards[id], u = UNIT(id);
+  if (!c || !u || c.stars >= MAX_STARS) return;
+  const rar = cardRarity(c), dupNeed = rar.nextDupes, goldNeed = ascendGoldCost(u, c.stars);
+  if (c.dupes < dupNeed) return toast(`Нужно ${dupNeed} дубл. для возвышения (у тебя ${c.dupes})`, 'no_dup_' + id);
+  if (state.gold < goldNeed) return toast(`Нужно ${fmt(goldNeed)} 🪙 для возвышения`, 'no_g_asc_' + id);
+  c.dupes -= dupNeed;
+  state.gold -= goldNeed;
+  c.stars++;
+  const nr = cardRarity(c);
+  save(); render();
+  toast(`⬆️ ${u.name}: ${nr.dot} ${nr.name}! (+${nr.bonusPct}% статов, лимит ${nr.maxLvl} ур.)`, 'card_star_' + id, 1);
+}
+
+function polishUp(id) {
+  const c = state.cards[id], cost = polishCost(c.polish);
+  if (c.polish >= MAX_POLISH || state.ore < cost) return;
+  state.ore -= cost; c.polish++;
+  save(); render();
+  toast(`🛡️ ${UNIT(id).name}: шлифовка +${c.polish}`, 'card_pol_' + id, 1);
+}
+
+function pickTalent(id, tier, tid) {
+  state.cards[id].talents[tier] = tid;
+  save(); render();
+}
+
+function awaken(id, el) {
+  const c = state.cards[id], u = UNIT(id);
+  if (!c || !isUnitChapterUnlocked(u)) return toast(`🔒 Откроется в Походе: Глава ${u.reqChapter}`, 'lock_ch_' + id);
+  if (c.awakened.includes(el)) { c.element = el; save(); render(); return; }
+  if (state.contracts[el] < u.cCost) return toast(`Нужно ${u.cCost} ${ELEMENTS[el].emoji} контрактов`, 'no_cnt');
+  state.contracts[el] -= u.cCost; c.awakened.push(el); c.element = el;
+  save(); render();
+  toast(`${ELEMENTS[el].emoji} ${u.name} пробуждён: ${ELEMENTS[el].name}!`, 'awk_' + id);
+}
+
+function toggleSquad(id) {
+  const i = state.squad.indexOf(id);
+  if (i >= 0) state.squad.splice(i, 1);
+  else if (state.squad.length >= maxSquadSlots()) return toast(`Максимум слотов на ${state.player.level} ур.: ${maxSquadSlots()}`, 'sq_cap');
+  else state.squad.push(id);
+  save(); render();
+}
+
+function craftPotion(k) {
+  const p = POTIONS[k];
+  if (state.gold < p.gold) return;
+  state.gold -= p.gold; state.potions[k]++;
+  save(); render();
+  toast(`${p.token} ${p.name}: в запасе ${state.potions[k]}`, 'craft_' + k, 1);
+}
+
+function exchangeTokens() {
+  if (state.tokens < 10) return;
+  state.tokens -= 10; state.ore += 6; state.scrolls += 3; state.ingots += 1;
+  save(); render();
+  toast('🎖️ Обмен: +6 ⛏️, +3 📜, +1 🟨', 'exch_tok', 1);
+}
+
+/* ============ КЛАНЫ ============ */
+function todayStr() { return new Date().toISOString().slice(0, 10); }
+function syncClanDay() {
+  if (state.clan && state.clan.lastDay !== todayStr()) {
+    state.clan.lastDay = todayStr();
+    state.clan.donatedToday = 0;
+  }
+}
+function joinPresetClan(id) {
+  const pr = PRESET_CLANS.find(c => c.id === id);
+  if (!pr) return;
+  state.clan = { name: pr.name, icon: pr.icon, level: pr.level, xp: 0, members: pr.members + 1, role: 'Воин клана', contrib: 0, donatedToday: 0, lastDay: todayStr() };
+  save(); render();
+  toast(`🛡️ Ты вступил в клан «${pr.name}» (+${clanBonusPct()}% к опыту и золоту)!`, 'clan_join');
+}
+function pickClanEmblem(idx) {
+  ui.clanEmblem = CLAN_EMBLEMS[idx] || '🦅';
+  render();
+}
+function createClan() {
+  const inp = $('clanNameInput');
+  const name = (inp ? inp.value : '').trim();
+  if (name.length < 3) return toast('Введи название клана (минимум 3 символа)', 'clan_err');
+  if (state.gold < 500) return toast('Для создания клана нужно 500 🪙', 'clan_err');
+  state.gold -= 500;
+  state.clan = { name, icon: ui.clanEmblem || '🦅', level: 1, xp: 0, members: 1, role: 'Глава клана', contrib: 20, donatedToday: 0, lastDay: todayStr() };
+  save(); render();
+  toast(`🛡️ Создан клан «${name}»!`, 'clan_create');
+}
+function leaveClan() {
+  if (!state.clan || !confirm(`Покинуть клан «${state.clan.name}»?`)) return;
+  state.clan = null; save(); render();
+  toast('Ты покинул клан', 'clan_leave');
+}
+function donateClan(key) {
+  if (!state.clan) return;
+  syncClanDay();
+  if (state.clan.donatedToday >= CLAN_MAX_DAILY_DONATIONS) return toast('Лимит ежедневных взносов исчерпан (3/3)!', 'clan_lim');
+  const d = CLAN_DONATIONS.find(x => x.key === key);
+  if (!d) return;
+  if (key === 'gold') {
+    if (state.gold < 300) return toast('Не хватает Золота (300 🪙)', 'clan_res');
+    state.gold -= 300;
+    state.energy = Math.min(getMaxEnergy(), state.energy + 15);
+  } else if (key === 'wood') {
+    if (state.wood < 120 || state.ore < 15) return toast('Нужно 120 🌲 и 15 ⛏️', 'clan_res');
+    state.wood -= 120; state.ore -= 15; state.scrolls += 3;
+  } else if (key === 'ingots') {
+    if (state.ingots < 2) return toast('Нужно 2 🟨 Золотых слитка', 'clan_res');
+    state.ingots -= 2;
+    state.energy = Math.min(getMaxEnergy(), state.energy + 30);
+    state.keys += 1;
+  }
+  state.clan.donatedToday++;
+  state.clan.contrib += d.contrib;
+  state.clan.xp += d.clanXp;
+  let lvlUp = 0;
+  while (state.clan.xp >= clanXpNeed(state.clan.level)) {
+    state.clan.xp -= clanXpNeed(state.clan.level);
+    state.clan.level++;
+    lvlUp++;
+  }
+  save(); render();
+  toast(`🛡️ Взнос принят! +${d.clanXp} XP клана, ${d.rewardText}${lvlUp ? ` · 🎉 Клан Ур.${state.clan.level}!` : ''}`, 'clan_don_' + key, 1);
+}
+function buyClanShop(item) {
+  if (!state.clan) return;
+  if (item === 'scrolls' && state.clan.contrib >= 30) {
+    state.clan.contrib -= 30; state.scrolls += 5; state.potions.heal += 1;
+    save(); render(); toast('🛡️ Лавка клана: +5 📜 и +1 🧪', 'cshop_1');
+  } else if (item === 'arsenal' && state.clan.contrib >= 50) {
+    state.clan.contrib -= 50; state.potions.bomb += 1; state.potions.skin += 1; state.keys += 1;
+    save(); render(); toast('🛡️ Лавка клана: +1 💣, +1 🪨, +1 🗝️', 'cshop_2');
+  }
+}
+
+function testResources() {
+  syncEnergy();
+  addAccountXp(200);
+  state.energy = getMaxEnergy();
+  state.energyTs = Date.now();
+  state.gold += 65000;
+  state.ingots += 40;
+  state.wood += 3000;
+  state.scrolls += 300;
+  state.ore += 160;
+  state.keys += 10;
+  state.tokens += 20;
+  Object.keys(POTIONS).forEach(k => { state.potions[k] = (state.potions[k] || 0) + 10; });
+  AWAKEN_ORDER.forEach(e => { state.contracts[e] += 12; });
+  state.buildings.archers = 7;
+  state.buildings.ents = 7;
+  UNITS.forEach(u => {
+    if (isUnitChapterUnlocked(u)) {
+      if (!state.cards[u.id]) state.cards[u.id] = newCard();
+      state.cards[u.id].dupes += 12;
+    }
+  });
+  save(); render();
+  toast('🎁 Тест-ресурсы: +45k 🪙, +40 🟨, полная ⚡, зелья/бомбы и дубликаты открытых карт!', 'test_res', 1);
+}
+
+function resetAll() {
+  if (!confirm('Сбросить весь прогресс к началу?')) return;
+  if (replay) closeBattle(true);
+  ui.cardId = null;
+  ui.huntLootHtml = '';
+  state = defaultState();
+  save(); render();
+  toast('Прогресс сброшен', 'reset_all');
+}
+
+function regenOpponents() { genOpponents(); save(); render(); }
+
+/* ============ ИКОНКИ И ОТРИСОВКА HUD ============ */
+function ic(name) {
+  return `<span class="ic" title="${ICON_NAMES[name]}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg></span>`;
+}
+const EMOJI_ICONS = [
+  [/⚡/g, 'energy'], [/🪙/g, 'gold'], [/🟨/g, 'ingot'], [/🌲/g, 'wood'], [/📜/g, 'scroll'], [/⛏\uFE0F?/g, 'ore'],
+  [/🧪/g, 'heal'], [/💣/g, 'bomb'], [/🪨/g, 'skin'], [/⚗\uFE0F?/g, 'rage'],
+  [/🗝\uFE0F?/g, 'key'], [/🎖\uFE0F?/g, 'token'], [/🏆/g, 'trophy'],
+  [/❄\uFE0F?/g, 'frost'], [/🔥/g, 'infernal'], [/☀\uFE0F?/g, 'ancient'], [/🔮/g, 'void']
+];
+function rich(html) {
+  EMOJI_ICONS.forEach(([re, n]) => { html = html.replace(re, ic(n)); });
+  return html;
+}
+
+function imgFallback(imgEl) {
+  if (!imgEl.dataset.fb) {
+    imgEl.dataset.fb = '1';
+    imgEl.classList.add('tint-' + imgEl.dataset.el);
+    imgEl.src = imgEl.dataset.base;
+  } else {
+    imgEl.onerror = null;
+    const d = document.createElement('div');
+    d.className = 'img-missing';
+    d.textContent = imgEl.dataset.cls === 'archers' ? '🏹' : '🌳';
+    imgEl.replaceWith(d);
+  }
+}
+function img(file, element, cls) {
+  const suf = ELEMENTS[element].suffix;
+  return `<img src="/static/assets/units/${file}${suf}.webp" data-base="/static/assets/units/${file}.webp" data-el="${element}" data-cls="${cls}" alt="" loading="lazy" onerror="imgFallback(this)">`;
+}
+const starsHtml = n => `<span class="stars">${'★'.repeat(n)}<span class="off">${'★'.repeat(MAX_STARS - n)}</span></span>`;
+const bar = (v, max, cls) => `<div class="bar ${cls || ''}"><i style="width:${clamp(v / max * 100, 0, 100)}%"></i></div>`;
+const pill = (icon, val, title, extraCls, border) =>
+  `<div class="res-pill ${extraCls || ''}" title="${title}"${border ? ` style="border-color:${border}"` : ''}>${icon} <b>${fmt(val)}</b></div>`;
+
+function activeBottomTab() {
+  if (['citadel', 'campaign', 'hunt', 'arena', 'rifts'].includes(ui.tab)) return 'citadel';
+  return ui.tab;
+}
+function renderHUD() {
+  const nextSec = syncEnergy(), maxEn = getMaxEnergy();
+  const p = state.player, need = accountXpNeed(p.level), c = state.contracts, po = state.potions;
+  const enSub = state.energy >= maxEn ? 'макс.' : `+1/${nextSec}с`;
+  $('hud').innerHTML = rich(`
+    <div class="hud-top">
+      <div class="lvl-badge" onclick="go('citadel')" title="На главную (Цитадель)">👑 Ур. ${p.level}</div>
+      <div class="hud-bars">
+        <div class="xp-wrap">
+          <div class="xp-label"><span>Опыт Лорда</span><span>${fmt(p.xp)}/${fmt(need)}</span></div>
+          ${bar(p.xp, need)}
+        </div>
+        <div class="xp-wrap">
+          <div class="xp-label"><span>⚡ Энергия <b id="hudEnVal" style="color:#7dd3fc">${state.energy}/${maxEn}</b></span><span id="hudEnTimer">${enSub}</span></div>
+          <div class="bar blue"><i id="hudEnBar" style="width:${clamp(state.energy / maxEn * 100, 0, 100)}%"></i></div>
+        </div>
+      </div>
+      <button class="hud-btn test" onclick="testResources()">+ Тест-ресурсы</button>
+      <button class="hud-btn" onclick="resetAll()" title="Сбросить прогресс">↺</button>
+    </div>
+    <div class="res-grid">
+      ${pill('🪙', state.gold, 'Золото — базовая прокачка и найм')}
+      ${pill('🟨', state.ingots, 'Золотые слитки — каждый 5-й рубеж Тренировки Лорда', 'ingot-pill')}
+      ${pill('🌲', state.wood, 'Древесина — постройки')}
+      ${pill('📜', state.scrolls, 'Свитки опыта — уровень карточек')}
+      ${pill('⛏️', state.ore, 'Руда шлифовки — заточка снаряжения')}
+      ${pill('🧪', po.heal, 'Зелье исцеления')}
+      ${pill('💣', po.bomb, 'Огненная бомба (Поход Лорда)')}
+      ${pill('🪨', po.skin, 'Каменная кожа (Поход Лорда)')}
+      ${pill('⚗️', po.rage, 'Эликсир ярости (Бои отряда)')}
+      ${pill('🗝️', state.keys, 'Ключи Разлома')}
+      ${pill('🎖️', state.tokens, 'Медали Арены')}
+      ${pill('❄️', c.frost, 'Ледяные контракты', '', 'var(--frost)')}
+      ${pill('🔥', c.infernal, 'Огненные контракты', '', 'var(--infernal)')}
+      ${pill('☀️', c.ancient, 'Древние контракты', '', 'var(--ancient)')}
+      ${pill('🔮', c.void, 'Теневые контракты', '', 'var(--void)')}
+    </div>`);
+
+  const curNav = activeBottomTab();
+  $('nav').innerHTML = NAV.map(n =>
+    `<button class="nav-btn ${curNav === n.id ? 'active' : ''}" onclick="go('${n.id}')"><span class="ico">${n.icon}</span>${n.label}</button>`
+  ).join('');
+}
+
+function squadStrip() {
+  if (!state.squad.length) return '<span class="muted">Отряд пуст — выбери карты во вкладке «Армия»</span>';
+  return state.squad.map(id => {
+    const c = state.cards[id], u = UNIT(id), rar = cardRarity(c);
+    return `<div class="mini rar-${rar.rank}" title="${u.name} (${rar.name})">${img(u.file, c.element, u.cls)}</div>`;
+  }).join('');
+}
+
+/* ============ ЭКРАНЫ РАЗДЕЛОВ ============ */
+function canUpgradeAnyTraining() {
+  return TRAINING_STATS.some(st => {
+    const pl = calcTrainingPlan(st.key, 1);
+    return !pl.maxed && state.gold >= pl.gold && state.ingots >= pl.ingots;
+  });
+}
+function canUpgradeAnyBuilding() {
+  return ['archers', 'ents'].some(k => {
+    const lvl = state.buildings[k];
+    return lvl < 7 && state.gold >= upgradeCost(lvl) && state.wood >= upgradeWood(lvl);
+  });
+}
+
+function renderCitadel() {
+  const p = state.player, lg = leagueOf(state.trophies), cl = state.campaign.cleared;
+  const next = Math.min(cl, TOTAL_STAGES - 1), nsi = stageInfo(next), unlocked3 = p.level >= 3;
+  const lord = buildLord(), trSum = Object.values(state.training).reduce((x, y) => x + y, 0);
+  const maxTier = unlockedUnitTier();
+
+  const rows = [
+    {
+      id: 'campaign', icon: '🐺', title: 'Поход (1 на 1)',
+      sub: `20 глав дуэлей Лорда · Глав пройдено: ${chaptersClearedCount()}/20`,
+      status: cl >= TOTAL_STAGES ? 'Все 20 глав!' : `Этап ${nsi.id}${nsi.boss ? ' 👹' : ''}`,
+      badge: cl < TOTAL_STAGES && state.energy >= CAMPAIGN_ENERGY_COST ? '10⚡' : '', badgeCls: 'green'
+    },
+    {
+      id: 'hunt', icon: '🌲', title: 'Охота (5 на 5 / Блиц)',
+      sub: 'Фарм XP, золота, свитков, бомб и редких золотых слитков',
+      status: `Локаций: ${HUNT_LOCATIONS.filter(l => p.level >= l.reqLvl).length}/${HUNT_LOCATIONS.length}`,
+      badge: state.energy >= HUNT_ENERGY_COST ? 'Блиц' : '', badgeCls: 'amber'
+    },
+    {
+      id: 'arena', icon: '⚔️', title: 'Арена',
+      sub: 'Сражения отрядов 5 на 5 за рейтинг лиги, медали и слитки',
+      status: unlocked3 ? `${lg.emoji} ${lg.name} · ${state.trophies} 🏆` : 'Откр. на 3 ур.',
+      locked: !unlocked3
+    },
+    {
+      id: 'rifts', icon: '🌀', title: 'Разломы',
+      sub: 'Порталы контр-стихий (+50% урона) · стихийные контракты',
+      status: unlocked3 ? `Ключей: ${state.keys} 🗝️` : 'Откр. на 3 ур.',
+      badge: unlocked3 && state.keys > 0 ? `${state.keys}` : '',
+      locked: !unlocked3
+    }
+  ];
+
+  const listHtml = rows.map(r => `
+    <div class="menu-row ${r.locked ? 'locked' : ''}" onclick="go('${r.id}')">
+      <span class="m-ico">${r.icon}</span>
+      <div class="m-main">
+        <div class="m-title">${r.title}</div>
+        <div class="m-sub">${r.sub}</div>
+      </div>
+      <div class="m-right">
+        <span class="m-status">${r.status}</span>
+        ${r.badge ? `<span class="m-badge ${r.badgeCls || ''}">${r.badge}</span>` : ''}
+        <span class="m-arr">${r.locked ? '🔒' : '›'}</span>
+      </div>
+    </div>`).join('');
+
+  return `
+    <div class="panel citadel-head">
+      <div class="lord-banner">
+        <div class="lord-ava">${img('archers_t7_eternal_hunt_lord', 'ancient', 'archers')}</div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <b>👑 Эльфийский Лорд</b>
+            <span class="b-lvl">Мощь: ${fmt(lordPower())}</span>
+          </div>
+          <div class="lord-stats-inline">
+            <span>❤️ ${fmt(lord.maxHp)}</span>
+            <span>⚔️ ${fmt(lord.atk)}</span>
+            <span>🛡️ ${lord.armor}</span>
+            <span>🎯 ${formatCritStat(lord.crit, lord.critDmg)}</span>
+          </div>
+        </div>
+      </div>
+      <div class="muted">Отряд (${state.squad.length}/${maxSquadSlots()}, мощь <b style="color:#fff">${fmt(squadPower())}</b>) · Тиры: <b style="color:#86efac">T1–T${maxTier}</b>${state.clan ? ` · 🛡️ Клан: <b style="color:#fde047">+${clanBonusPct()}% XP/🪙</b>` : ''}</div>
+      <div class="squad-strip">${squadStrip()}</div>
+    </div>
+    <div class="menu-list">${listHtml}</div>`;
+}
+
+function renderTraining() {
+  const tr = state.training, lord = buildLord();
+  const multBtns = [1, 5, 10].map(m =>
+    `<button class="mult-btn ${ui.trainMult === m ? 'active' : ''}" onclick="setTrainMult(${m})">x${m}</button>`
+  ).join('');
+
+  const cards = TRAINING_STATS.map(st => {
+    const lvl = tr[st.key] || 0;
+    const plan = calcTrainingPlan(st.key, ui.trainMult);
+    const eff = effLevels(lvl);
+    let curBonus = '';
+    if (st.key === 'stamina') curBonus = `Макс. энергия +${fmt(eff * 10)} ⚡ (всего ${getMaxEnergy()} ⚡) · Реген: 1 ⚡ / ${getEnergyRegenSec()}с`;
+    else if (st.key === 'hp') curBonus = `Лорд +${fmt(eff * 65)} HP · Отряд +${fmt(eff * 20)} HP`;
+    else if (st.key === 'atk') curBonus = `Лорд +${fmt(eff * 12)} АТК · Отряд +${fmt(eff * 4)} АТК`;
+    else if (st.key === 'armor') curBonus = `Лорд +${fmt(eff * 5)} Защ. · Отряд +${fmt(eff * 2)} Брони`;
+    else curBonus = `+${(lvl * 0.5).toFixed(1)}% Шанс крита · +${eff * 2}% Крит. урон`;
+
+    const nextIsMilestone = !plan.maxed && ((lvl + 1) % 5 === 0);
+    const canAfford = !plan.maxed && state.gold >= plan.gold && state.ingots >= plan.ingots;
+
+    let btnHtml = '';
+    if (plan.maxed) {
+      btnHtml = `<button class="btn btn-ghost" style="margin:0" disabled>МАКС. УРОВЕНЬ</button>`;
+    } else {
+      const costParts = [
+        plan.gold ? `${fmt(plan.gold)} 🪙` : '',
+        plan.ingots ? `${fmt(plan.ingots)} 🟨` : ''
+      ].filter(Boolean).join(' + ');
+      let label = '';
+      if (plan.steps === 1) {
+        label = nextIsMilestone
+          ? `⭐ Ур. ${plan.target} (×2 прирост!) — ${costParts}`
+          : `Улучшить до Ур. ${plan.target} (${costParts})`;
+      } else {
+        label = `+${plan.steps} ур. → Ур. ${plan.target}${plan.milestones ? ` (×2×${plan.milestones})` : ''} (${costParts})`;
+      }
+      const goldStyle = plan.ingots > 0 ? 'btn-gold' : '';
+      btnHtml = `<button class="btn ${goldStyle}" ${canAfford ? '' : 'disabled'} onclick="upgradeTraining('${st.key}')">${label}</button>`;
+    }
+
+    return `
+      <div class="panel" style="${nextIsMilestone ? 'border-color:rgba(251,191,36,.6)' : ''}">
+        <div class="b-head">
+          <span>${st.icon} ${st.name}</span>
+          <span class="b-lvl ${plan.maxed ? 'max' : ''}">Ур. ${lvl}${st.cap !== Infinity ? ' / ' + st.cap : ''}</span>
+        </div>
+        <div class="muted" style="margin-bottom:4px">${st.desc}</div>
+        <div style="font-size:.77rem; margin-bottom:6px">Бонус: <b style="color:#86efac">${curBonus}</b></div>
+        ${!plan.maxed ? `<div class="muted" style="margin-bottom:7px">${nextIsMilestone ? '<b style="color:#fde047">⭐ Рубежный 5-й уровень за 🟨 Слитки — удвоенный прирост!</b>' : `До ×2 рубежа (Ур. ${lvl + (5 - (lvl % 5))}): ${5 - (lvl % 5)} ур.`}</div>` : ''}
+        ${btnHtml}
+      </div>`;
+  }).join('');
+
+  return `
+    <h2 class="sec">
+      <span>⚡ Тренировка Лорда</span>
+      <div class="mult-switch">${multBtns}</div>
+    </h2>
+    <div class="panel muted">
+      👑 Статы Лорда: <b style="color:#fff">❤️ ${fmt(lord.maxHp)} · ⚔️ ${fmt(lord.atk)} · 🛡️ ${lord.armor} · 🎯 ${formatCritStat(lord.crit, lord.critDmg)}</b><br>
+      Уровни 1–4, 6–9… качаются за 🪙 Золото, каждый 5-й уровень (5, 10, 15…) — за 🟨 Золотые слитки с <b>удвоенным приростом</b>. Шанс крита свыше 100% даёт шанс <b>💥 Сверхкрита</b> (+50% к крит. множителю).
+    </div>
+    <div class="b-grid">${cards}</div>`;
+}
+
+function scrollActiveCampaignChip() {
+  setTimeout(() => {
+    const act = document.querySelector('#campChapters .chip.active');
+    if (act && act.scrollIntoView) act.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }, 0);
+}
+
+function selectCampaignChapter(i) {
+  ui.chapter = i;
+  render();
+  scrollActiveCampaignChip();
+}
+
+function renderCampaign() {
+  const cl = state.campaign.cleared, curCh = currentCampaignChapter();
+  const ch = clamp(ui.chapter, 0, CAMPAIGN_CHAPTERS.length - 1);
+  const my = lordPower(), chapObj = CAMPAIGN_CHAPTERS[ch];
+  const unlockUnit = chapObj.unlockUnitId ? UNIT(chapObj.unlockUnitId) : null;
+
+  let continueHtml = '';
+  if (cl < TOTAL_STAGES) {
+    const curSi = stageInfo(cl), curFoe = buildCampaignFoe(cl);
+    const curUnlock = curSi.chap.unlockUnitId ? UNIT(curSi.chap.unlockUnitId) : null;
+    continueHtml = `
+      <div class="continue-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+          <b>🎯 Актуальный рубеж: Глава ${curSi.ch + 1}/20 «${curSi.chap.name}»</b>
+          <span class="muted">Лорд: ${fmt(my)}</span>
+        </div>
+        <div class="muted" style="margin-top:2px">
+          Этап ${curSi.id}: <b style="color:#fff">${curFoe.name}</b> (❤️ ${fmt(curFoe.maxHp)} · ⚔️ ${fmt(curFoe.atk)} · 🛡️ ${curFoe.armor})${curUnlock ? ` · Награда главы: <b style="color:#fde047">🃏 ${curUnlock.name}</b>` : ''}
+        </div>
+        <button class="btn ${curSi.boss ? 'btn-red' : ''} btn-continue" onclick="fightCampaign(${cl})">
+          ⚔️ Продолжить бой: Этап ${curSi.id} (${CAMPAIGN_ENERGY_COST} ⚡)
+        </button>
+      </div>`;
+  } else {
+    continueHtml = `<div class="continue-card"><b>🏆 Все 20 глав Похода покорены!</b><div class="muted">Все 14 карточек воинов разблокированы. Любой этап можно переиграть за ${CAMPAIGN_ENERGY_COST} ⚡.</div></div>`;
+  }
+
+  const tabs = CAMPAIGN_CHAPTERS.map((c, i) => {
+    const mark = i < chaptersClearedCount() ? '✅ ' : (i === curCh && cl < TOTAL_STAGES ? '🎯 ' : '');
+    return `<button class="chip ${ch === i ? 'active' : ''}" onclick="selectCampaignChapter(${i})">${mark}Гл.${i + 1}: ${c.name}</button>`;
+  }).join('');
+
+  let stages = '';
+  for (let n = 0; n < STAGES_PER_CHAPTER; n++) {
+    const g = ch * STAGES_PER_CHAPTER + n, si = stageInfo(g), foe = buildCampaignFoe(g), r = campaignRewards(g);
+    const rec = power(foe), locked = g > cl, done = g < cl, isCurrent = g === cl;
+    const col = my >= rec ? '#86efac' : (my >= rec * 0.75 ? '#fde68a' : '#fca5a5');
+    const bossTag = si.boss
+      ? (unlockUnit
+          ? `<span style="color:#fde047">(Босс → 🃏 ${unlockUnit.name} T${unlockUnit.tier})</span>`
+          : `<span style="color:#fde047">(Босс → +${done ? 1 : r.ingots} 🟨 и контр.)</span>`)
+      : '';
+    stages += `
+      <div class="stage ${si.boss ? 'boss' : ''} ${locked ? 'locked' : ''}" style="${isCurrent ? 'border-color:#10b981;box-shadow:0 0 0 1px #10b98166' : ''}">
+        <div class="foe-ava" style="border-color:${ELEMENTS[si.foe.el].color}">
+          ${img(si.foe.file, si.foe.el, si.foe.cls)}
+          <span class="badge b-tl">${si.id}</span>
+        </div>
+        <div class="info">
+          <b>${done ? '✅ ' : (si.boss ? '👹 ' : '🐺 ')}${si.foe.name}</b> ${bossTag}<br>
+          ❤️ ${fmt(foe.maxHp)} · ⚔️ ${fmt(foe.atk)} · 🛡️ ${foe.armor} · Сила: <b style="color:${col}">${fmt(rec)}</b><br>
+          Награда: 🪙${fmt(r.gold)} · ${r.xp} XP · 🌲${r.wood} · ⛏️${r.ore}${si.boss ? ` · <b>+${done ? 1 : r.ingots} 🟨</b>` : ''}
+        </div>
+        <div class="acts">
+          <button class="btn btn-sm ${si.boss ? 'btn-red' : ''}" ${locked ? 'disabled' : ''} onclick="fightCampaign(${g})">
+            ${done ? `Повтор (${CAMPAIGN_ENERGY_COST} ⚡)` : `⚔️ В бой (${CAMPAIGN_ENERGY_COST} ⚡)`}
+          </button>
+        </div>
+      </div>`;
+  }
+
+  return `
+    <div class="screen-head"><b>🐺 Поход Лорда (1 на 1) · Глав: ${chaptersClearedCount()}/20</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    ${continueHtml}
+    <div class="chips" id="campChapters">${tabs}</div>
+    ${stages}`;
+}
+
+function renderHunt() {
+  const my = squadPower();
+  const rows = HUNT_LOCATIONS.map((loc, idx) => {
+    const unlocked = state.player.level >= loc.reqLvl;
+    const cleared = !!state.hunt.cleared[loc.id];
+    const rec = huntRecPower(idx);
+    const col = my >= rec ? '#86efac' : (my >= rec * 0.7 ? '#fde68a' : '#fca5a5');
+    return `
+      <div class="stage ${unlocked ? '' : 'locked'}">
+        <div class="sid" style="font-size:1.55rem;min-width:44px;text-align:center">${loc.icon}</div>
+        <div class="info">
+          <b>${loc.name}</b> ${cleared ? '<span style="color:#86efac">✓ Блиц открыт</span>' : ''}<br>
+          ${unlocked ? `Рек. мощь отряда: <b style="color:${col}">${fmt(rec)}</b> (у тебя ${fmt(my)})` : `<b style="color:#fca5a5">🔒 Откроется на ${loc.reqLvl} ур. аккаунта</b>`}<br>
+          Добыча: 🪙 ${loc.gold[0]}–${loc.gold[1]} · +${loc.xp} XP · 📜 ${loc.scrolls[0]}–${loc.scrolls[1]} · зелья/бомбы · шанс 🟨 (${Math.round(loc.ingotChance * 100)}%)
+        </div>
+        <div class="acts">
+          <button class="btn btn-sm" ${unlocked ? '' : 'disabled'} onclick="fightHunt(${idx})">⚔️ Охота (${HUNT_ENERGY_COST} ⚡)</button>
+          ${unlocked && cleared ? `
+            <button class="btn btn-sm btn-gold" onclick="blitzHunt(${idx}, 1)">⚡ Блиц x1 (10 ⚡)</button>
+            <button class="btn btn-sm btn-gold" onclick="blitzHunt(${idx}, 3)">⚡ Блиц x3 (30 ⚡)</button>
+          ` : ''}
+        </div>
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="screen-head"><b>🌲 Охота (5 на 5 / Блиц) · Отряд ${fmt(my)}</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    <div class="panel muted">
+      Сражайся отрядом 5 на 5 против лесных тварей с выбором цели 🎯 и зельями. После первой победы в локации открывается мгновенный <b>⚡ Блиц x1 / x3</b>!
+    </div>
+    ${ui.huntLootHtml}
+    ${rows}`;
+}
+
+function renderArena() {
+  if (!state.arena.opponents) genOpponents();
+  const lg = leagueOf(state.trophies), idx = LEAGUES.indexOf(lg), nx = LEAGUES[idx + 1];
+  const prog = nx ? bar(state.trophies - lg.min, nx.min - lg.min, 'gold') : bar(1, 1, 'gold');
+  const opps = state.arena.opponents.map((o, i) => {
+    const k = ARENA_KINDS[o.kind], ol = leagueOf(o.rating);
+    return `<div class="panel" style="border-color:${k.color}66">
+      <div class="b-head"><span style="color:${k.color}">${k.label}</span><span>${ol.emoji} ${o.rating} 🏆</span></div>
+      <div><b>${o.name}</b> <span class="muted">· сила ${fmt(o.power)}</span></div>
+      <div class="squad-strip">${o.units.map(x => `<div class="mini" style="border-color:${ELEMENTS[x.el].color}">${img(UNIT(x.id).file, x.el, UNIT(x.id).cls)}</div>`).join('')}</div>
+      <div class="muted" style="margin-bottom:8px">Победа: +${k.win} 🏆, +${k.tokens} 🎖️, <b>+${k.ingots} 🟨</b> · Поражение: −${k.lose} 🏆</div>
+      <button class="btn btn-red" onclick="fightArena(${i})">⚔️ Вызвать на бой</button></div>`;
+  }).join('');
+  return `<div class="screen-head"><b>⚔️ Арена (Лига 5 на 5)</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    <div class="panel"><div class="b-head"><span style="color:${lg.color}">${lg.emoji} Лига: ${lg.name}</span><span>${state.trophies} 🏆</span></div>${prog}
+      <div class="muted" style="margin:4px 0 8px">${nx ? `До лиги «${nx.name}»: ${nx.min - state.trophies} 🏆` : 'Максимальная лига!'} · Побед ${state.arena.wins} / Поражений ${state.arena.losses}</div>
+      <div class="squad-strip">${squadStrip()}</div>
+      <div class="row"><button class="btn btn-ghost btn-sm" style="margin:0" onclick="regenOpponents()">🔄 Новые соперники</button>
+      <button class="btn btn-gold btn-sm" ${state.tokens < 10 ? 'disabled' : ''} onclick="exchangeTokens()">10 🎖️ → 6 ⛏️ + 3 📜 + 1 🟨</button></div></div>
+    <div class="opp-grid">${opps}</div>`;
+}
+
+function renderRifts() {
+  const cards = RIFTS.map(r => {
+    const el = ELEMENTS[r.key], lvl = ui.riftLevel[r.key], lv = RIFT_LEVELS[lvl], ce = ELEMENTS[r.counter];
+    return `<div class="panel" style="border-color:${el.color}88">
+      <div class="b-head"><span style="color:${el.color}">${el.emoji} ${r.title}</span></div>
+      <div class="muted" style="margin-bottom:8px">Босс: ${r.boss}<br>Контр-стихия: <b style="color:${ce.color}">${ce.emoji} ${ce.name}</b> (+50% урона по врагам стихии «${el.name}»)<br>
+      Награда: ${lv.contracts[0]}–${lv.contracts[1]} ${el.emoji} + ${lv.gold} 🪙 + ${lv.ore} ⛏️ + 1 🟨</div>
+      <div class="chips" style="margin-bottom:6px">${RIFT_LEVELS.map((l, i) => `<button class="chip ${lvl === i ? 'active' : ''}" onclick="ui.riftLevel['${r.key}']=${i};render()">Ур. ${l.name}</button>`).join('')}</div>
+      <button class="btn" style="background:${el.color}" ${state.keys < 1 ? 'disabled' : ''} onclick="fightRift('${r.key}')">Зачистить за 1 🗝️</button></div>`;
+  }).join('');
+  return `<div class="screen-head"><b>🌀 Стихийные Разломы · Ключей: ${state.keys}</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    <div class="panel muted">Враги Разлома — одной стихии. Юниты контр-стихии наносят им <b>+50% урона</b>.</div>
+    <div class="rift-grid">${cards}</div>`;
+}
+
+function alchemyPanel() {
+  const items = Object.keys(POTIONS).map(k => {
+    const p = POTIONS[k];
+    return `<button class="btn btn-gold" style="padding:7px 6px;font-size:.72rem" ${state.gold >= p.gold ? '' : 'disabled'} onclick="craftPotion('${k}')">${p.token} ${p.name} (${p.gold} 🪙)<br><small style="font-weight:500">${p.short} · ×${state.potions[k]}</small></button>`;
+  }).join('');
+  return `<div class="panel"><div class="b-head"><span>⚗️ Алхимия — расходники Лорда и Отряда</span></div>
+    <div class="muted" style="margin-bottom:8px">Бомбы и Каменная кожа используются Лордом в Походе 1v1, Ярость — отрядом 5v5, Исцеление — везде.</div>
+    <div class="b-grid" style="margin-bottom:0">${items}</div></div>`;
+}
+
+function renderCity() {
+  const maxTier = unlockedUnitTier();
+  const bl = ['archers', 'ents'].map(k => {
+    const lvl = state.buildings[k], cost = upgradeCost(lvl), wc = upgradeWood(lvl);
+    return `<div class="panel"><div class="b-head"><span>${CLASSES[k].icon} ${CLASSES[k].building}</span><span class="b-lvl">Ур. ${lvl} / 7</span></div>
+      <div class="muted" style="margin-bottom:8px">Вместимость найма здания: до T${lvl} (в Походе открыто до T${maxTier})</div>
+      ${lvl < 7 ? `<button class="btn" ${state.gold >= cost && state.wood >= wc ? '' : 'disabled'} onclick="upgradeBuilding('${k}')">Улучшить до Ур.${lvl + 1} (${fmt(cost)} 🪙 + ${fmt(wc)} 🌲)</button>` : '<button class="btn btn-ghost" style="margin:0" disabled>Максимум</button>'}</div>`;
+  }).join('');
+  const f = ui.cityFilter;
+  const chips = [['all', 'Все'], ['archers', '🏹 Лучники'], ['ents', '🌳 Энты']].map(([k, l]) =>
+    `<button class="chip ${f === k ? 'active' : ''}" onclick="ui.cityFilter='${k}';render()">${l}</button>`
+  ).join('');
+  const grid = UNITS.filter(u => f === 'all' || u.cls === f).map(u => {
+    const c = state.cards[u.id];
+    const chOk = isUnitChapterUnlocked(u), bldOk = state.buildings[u.cls] >= u.tier;
+    const unlocked = chOk && bldOk;
+    const lockReason = !chOk ? `Откроется в Походе: Глава ${u.reqChapter}` : `🔒 Нужно здание Ур.${u.tier}`;
+    return `<div class="u-card ${chOk ? '' : 'locked'}" style="cursor:default"><div class="u-art">${img(u.file, 'common', u.cls)}<span class="badge b-tl">T${u.tier}</span>
+      <span class="badge b-tr">${!chOk ? '🔒 Гл.' + u.reqChapter : (c ? 'Дубл.: ' + c.dupes : 'Новая')}</span></div>
+      <div class="u-body"><div class="u-name">${u.name}</div><div class="u-stats">❤️ ${u.hp} · ⚔️ ${u.atk} · 🛡️ ${u.armor}</div>
+      ${unlocked ? `<button class="btn" ${state.gold >= u.gold ? '' : 'disabled'} onclick="recruit('${u.id}')">${c ? 'Дубликат' : 'Нанять'} (${fmt(u.gold)} 🪙)</button>` : `<button class="btn btn-ghost" style="margin:0;font-size:.68rem;padding:8px 5px" disabled>${lockReason}</button>`}</div></div>`;
+  }).join('');
+  return `<h2 class="sec">🏰 Город: Постройки и Найм <span class="muted">Тиры Похода: T1–T${maxTier}</span></h2>
+    <div class="b-grid">${bl}</div>
+    ${alchemyPanel()}
+    <div class="muted" style="margin-bottom:8px">Побеждай боссов глав в «🐺 Походе» для открытия новых воинов. 🎲 При найме есть шанс сразу выбить <b>🔵 Редкую</b>, <b>🟣 Эпическую</b>, <b>🟡 Легендарную</b> карту или <b>×2–×6 дубликатов</b>!</div>
+    <div class="chips">${chips}</div><div class="units-grid">${grid}</div>`;
+}
+
+/* ---- Встроенный экран карточки юнита (без перекрывающей шапку модалки!) ---- */
+function openCard(id) {
+  const u = UNIT(id);
+  if (!u || !isUnitChapterUnlocked(u)) return toast(`🔒 Откроется в Походе: Глава ${u ? u.reqChapter : ''}`, 'lock_ch_' + id);
+  if (!state.cards[id]) return toast('Найми этого воина в Городе!', 'need_recruit_' + id);
+  ui.cardId = id; render(); window.scrollTo(0, 0);
+}
+function closeCard() { ui.cardId = null; render(); }
+
+function renderCardScreen(id) {
+  const u = UNIT(id), c = state.cards[id];
+  if (!u || !c) { ui.cardId = null; return renderArmy(); }
+  const el = ELEMENTS[c.element], rar = cardRarity(c), nextRar = CARD_RARITIES[c.stars + 1] || null;
+  const f = buildAlly(id), fx = cardFx(u, c);
+  const needXp = cardXpNeed(c.level), sc = lvlScrollCost(c.level), gc = lvlGoldCost(c.level);
+  const sCap = rar.maxLvl, aCap = accountCardCap();
+
+  const talents = TALENT_TIERS.map(t => {
+    const unlocked = c.level >= t;
+    return `<div class="talent-row"><div class="tl">${unlocked ? '🔓' : '🔒'} Талант ур. ${t}${unlocked ? '' : ` (нужен уровень ${t})`}</div><div class="row">` +
+      TALENTS[u.cls][t].map(tl => `<button class="talent ${c.talents[t] === tl.id ? 'sel' : ''}" ${unlocked ? '' : 'disabled'} onclick="pickTalent('${id}',${t},'${tl.id}')"><b>${tl.name}</b><small>${tl.desc}</small></button>`).join('') + '</div></div>';
+  }).join('');
+
+  const pills = ELEMENT_ORDER.map(e => {
+    const E = ELEMENTS[e], has = c.awakened.includes(e);
+    return `<button class="el-pill ${c.element === e ? 'active' : ''} ${has ? '' : 'lock'}" style="border-color:${c.element === e ? E.color : ''}" onclick="awaken('${id}','${e}')">${E.emoji}<br><b style="color:${E.color}">${E.name}</b><br>${has ? (c.element === e ? 'активен' : 'выбрать') : `🔒 ${u.cCost}`}</button>`;
+  }).join('');
+  const dupNeed = rar.nextDupes, goldNeed = ascendGoldCost(u, c.stars);
+  const canAscend = nextRar && c.dupes >= dupNeed && state.gold >= goldNeed;
+
+  return `
+    <div class="card-screen">
+      <div class="screen-head">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <b>🃏 ${u.name} (T${u.tier})</b>
+          ${rarityBadge(rar.rank, true)}
+        </div>
+        <button class="btn btn-ghost btn-sm" style="margin:0" onclick="closeCard()">← Назад к Армии</button>
+      </div>
+      <div class="card-hero">
+        <div class="u-art rar-${rar.rank}">${img(u.file, c.element, u.cls)}<span class="badge b-tl" style="color:${el.color}">T${u.tier} ${el.emoji}</span></div>
+        <div style="flex:1;min-width:0">
+          <div>${starsHtml(c.stars)} <span class="muted">· +${rar.bonusPct}% статов · макс. ${rar.maxLvl} ур.</span></div>
+          <div class="muted" style="margin:4px 0">${CLASSES[u.cls].icon} ${CLASSES[u.cls].name} · ${el.emoji} ${el.name}: ${el.passive}</div>
+          <div class="stat-grid">
+            <span>❤️ HP: <b>${fmt(f.maxHp)}</b></span>
+            <span>⚔️ Атака: <b>${fmt(f.atk)}</b></span>
+            <span>🛡️ Броня: <b>${f.armor}</b></span>
+            <span>🎯 Крит: <b>${formatCritStat(f.crit, f.critDmg)}</b></span>
+            <span>💪 Сила: <b>${fmt(power(f))}</b></span>
+            <span>${fx.doubleShot ? '⚡ Двойной: <b>' + Math.round(fx.doubleShot * 100) + '%</b>' : ''}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="sys"><h4><span>⬆️ Уровень ${c.level} / ${sCap}</span><span class="muted">Потолок ${rar.short}: ${sCap} ур. · Лорда: ${aCap} ур.</span></h4>
+        ${c.level >= MAX_LEVEL
+          ? `<div class="muted">Достигнут мифический предел (300 уровень)!</div><button class="btn btn-ghost" style="margin-top:6px" disabled>МАКС. УРОВЕНЬ (300)</button>`
+          : (c.level >= sCap && nextRar
+              ? `<div class="muted" style="color:#fde047">Достигнут потолок редкости «${rar.name}» (${sCap} ур.). Возвысь карточку ниже, чтобы открыть ${nextRar.maxLvl} ур.!</div>
+                 <button class="btn btn-gold" style="margin-top:6px" disabled>Нужна редкость «${nextRar.name}» для ${nextRar.maxLvl} ур.</button>`
+              : (c.level >= aCap
+                  ? `<div class="muted">Лимит от уровня Лорда (${state.player.level} × 10 = ${aCap} ур.). Повысь уровень аккаунта!</div>
+                     <button class="btn btn-ghost" style="margin-top:6px" disabled>Нужен Ур.${Math.floor(c.level / 10) + 1} Лорда (лимит ${aCap} ур.)</button>`
+                  : `<div class="muted">Опыт ${fmt(c.xp)} / ${fmt(needXp)} (+8% HP/АТК за уровень)</div>${bar(c.xp, needXp)}
+                     <div class="row" style="margin-top:6px">
+                       <button class="btn btn-sm" ${state.scrolls < sc || state.gold < gc ? 'disabled' : ''} onclick="levelUp('${id}',1)">+1 (${sc} 📜, ${fmt(gc)} 🪙)</button>
+                       <button class="btn btn-sm" ${state.scrolls < sc || state.gold < gc ? 'disabled' : ''} onclick="levelUp('${id}',5)">+5 ур.</button>
+                       <button class="btn btn-sm" ${state.scrolls < sc || state.gold < gc ? 'disabled' : ''} onclick="levelUp('${id}',10)">+10 ур.</button>
+                     </div>`))}
+      </div>
+
+      <div class="sys" style="border-color:${rar.color}66">
+        <h4><span>⬆️ Возвышение редкости: ${rar.dot} ${rar.name}</span><span class="muted">+${rar.bonusPct}% к статам</span></h4>
+        ${nextRar
+          ? `<div class="muted">Следующий ранг: <b style="color:${nextRar.color}">${nextRar.dot} ${nextRar.name}</b> (+${nextRar.bonusPct}% к статам, макс. <b>${nextRar.maxLvl} ур.</b>)<br>
+             Дубликаты: <b style="color:${c.dupes >= dupNeed ? '#86efac' : '#fca5a5'}">${c.dupes} / ${dupNeed}</b> · Золото: <b>${fmt(goldNeed)} 🪙</b></div>
+             <button class="btn btn-gold" style="margin-top:6px" ${canAscend ? '' : 'disabled'} onclick="starUp('${id}')">⬆️ Возвысить редкость (${dupNeed} дубл. + ${fmt(goldNeed)} 🪙)</button>`
+          : `<div class="muted" style="color:#fda4af">🔴 Достигнута высшая <b>Мифическая</b> редкость (+180% к статам, потолок 300 ур.)! Лишних дубликатов: ${c.dupes}</div>
+             <button class="btn btn-ghost" style="margin-top:6px" disabled>🔴 МИФИЧЕСКИЙ РАНГ (МАКСИМУМ)</button>`}
+      </div>
+
+      <div class="sys"><h4><span>🛡️ Шлифовка снаряжения +${c.polish} / ${MAX_POLISH}</span></h4>
+        <div class="muted">Бонус: Атака +${c.polish * 3}% · Броня +${c.polish * 2} · Шанс крита +${c.polish}%</div>${bar(c.polish, MAX_POLISH, 'gold')}
+        <button class="btn btn-sm btn-gold" style="margin-top:6px" ${c.polish >= MAX_POLISH || state.ore < polishCost(c.polish) ? 'disabled' : ''} onclick="polishUp('${id}')">${c.polish >= MAX_POLISH ? 'Максимум' : `Закалить (${polishCost(c.polish)} ⛏️)`}</button>
+      </div>
+
+      <div class="sys"><h4><span>🌟 Таланты</span><span class="muted">выбор 1 из 2</span></h4>${talents}</div>
+
+      <div class="sys"><h4><span>✨ Пробуждение стихии</span><span class="muted">цена: ${u.cCost} контр.</span></h4><div class="el-pills">${pills}</div></div>
+
+      <button class="btn ${state.squad.includes(id) ? 'btn-ghost' : ''}" style="margin-top:4px" onclick="toggleSquad('${id}')">${state.squad.includes(id) ? '➖ Убрать из отряда' : '➕ В отряд'}</button>
+    </div>`;
+}
+
+function renderArmy() {
+  if (ui.cardId) return renderCardScreen(ui.cardId);
+
+  let slots = '';
+  const maxSl = maxSquadSlots();
+  for (let i = 0; i < 5; i++) {
+    if (i >= maxSl) {
+      const req = i === 3 ? 3 : 6;
+      slots += `<div class="slot locked-slot" onclick="toast('Откроется на ${req} ур. аккаунта', 'sl_lock')">🔒<small>Откр. ${req} ур.</small></div>`;
+    } else {
+      const id = state.squad[i];
+      if (id) {
+        const c = state.cards[id], u = UNIT(id), rar = cardRarity(c);
+        slots += `<div class="slot rar-${rar.rank}" title="${u.name} (${rar.name})" onclick="toggleSquad('${id}')">${img(u.file, c.element, u.cls)}<span class="rar-slot-tag rar-b-${rar.rank}">${rar.short}</span><span class="badge b-br">${c.level}</span></div>`;
+      } else slots += '<div class="slot">+</div>';
+    }
+  }
+  const f = ui.armyFilter;
+  const chips = [['all', 'Все'], ['archers', '🏹 Лучники'], ['ents', '🌳 Энты']].map(([k, l]) =>
+    `<button class="chip ${f === k ? 'active' : ''}" onclick="ui.armyFilter='${k}';render()">${l}</button>`
+  ).join('');
+
+  const grid = UNITS.filter(u => f === 'all' || u.cls === f).map(u => {
+    const chOk = isUnitChapterUnlocked(u), c = state.cards[u.id];
+    if (!chOk) {
+      return `<div class="u-card locked" onclick="toast('🔒 Откроется в Походе: Глава ${u.reqChapter}', 'lock_ch_${u.id}')"><div class="u-art">${img(u.file, 'common', u.cls)}<span class="badge b-tl">T${u.tier}</span><span class="badge b-tr">🔒 Гл.${u.reqChapter}</span></div><div class="u-body"><div class="u-name">${u.name}</div><div class="u-stats" style="color:#fca5a5">Откроется в Походе: Глава ${u.reqChapter}</div></div></div>`;
+    }
+    if (!c) {
+      return `<div class="u-card locked" onclick="toast('Глава пройдена! Найми воина в Городе', 'need_rec_${u.id}')"><div class="u-art">${img(u.file, 'common', u.cls)}<span class="badge b-tl">T${u.tier}</span><span class="badge b-tr">В Городе</span></div><div class="u-body"><div class="u-name">${u.name}</div><div class="u-stats" style="color:#fde047">Доступен для найма в Городе</div></div></div>`;
+    }
+    const fi = buildAlly(u.id), el = ELEMENTS[c.element], rar = cardRarity(c);
+    return `<div class="u-card rar-${rar.rank} ${state.squad.includes(u.id) ? 'insquad' : ''}" onclick="openCard('${u.id}')">
+      <div class="u-art">${img(u.file, c.element, u.cls)}<span class="badge b-tl" style="color:${el.color}">T${u.tier} ${el.emoji}</span><span class="badge b-tr">Ур.${c.level}</span>
+      <span class="badge b-bl rar-b-${rar.rank}">${rar.dot} ${rar.short}</span>${c.dupes ? `<span class="badge b-br">+${c.dupes} дубл.</span>` : ''}</div>
+      <div class="u-body"><div class="u-name">${u.name}${state.squad.includes(u.id) ? ' <span style="color:#4ade80;font-size:.7rem">✓</span>' : ''}</div>${starsHtml(c.stars)}<div class="u-stats">❤️ ${fmt(fi.maxHp)} · ⚔️ ${fmt(fi.atk)}${c.polish ? ` · +${c.polish}` : ''}</div></div></div>`;
+  }).join('');
+
+  return `<h2 class="sec">🃏 Моя Армия <span class="muted">Сила: ${fmt(squadPower())}</span></h2>
+    <div class="panel"><div class="muted" style="margin-bottom:6px">Отряд (${state.squad.length}/${maxSl} слотов, нажми на слот чтобы убрать, на карточку — для прокачки)</div><div class="squad-slots">${slots}</div></div>
+    <div class="chips">${chips}</div><div class="units-grid">${grid}</div>`;
+}
+
+function renderHero() {
+  const subBar = `
+    <div class="sub-tabs">
+      <button class="sub-tab ${ui.heroSub === 'training' ? 'active' : ''}" onclick="setHeroSub('training')">⚡ Тренировка Лорда</button>
+      <button class="sub-tab ${ui.heroSub === 'army' ? 'active' : ''}" onclick="setHeroSub('army')">🃏 Моя Армия (${state.squad.length}/${maxSquadSlots()})</button>
+    </div>`;
+  return subBar + (ui.heroSub === 'training' ? renderTraining() : renderArmy());
+}
+
+function renderClans() {
+  syncClanDay();
+  if (!state.clan) {
+    const presets = PRESET_CLANS.map(c => `
+      <div class="panel">
+        <div class="b-head"><span>${c.icon} ${c.name}</span><span class="b-lvl">Ур. ${c.level} · +${c.level * 4}% XP/🪙</span></div>
+        <div class="muted" style="margin-bottom:8px">${c.motto}<br>Участников: ${c.members}/25</div>
+        <button class="btn" onclick="joinPresetClan('${c.id}')">Вступить в клан</button>
+      </div>`).join('');
+    const emblems = CLAN_EMBLEMS.map((e, i) =>
+      `<button class="emblem-btn ${ui.clanEmblem === e ? 'active' : ''}" onclick="pickClanEmblem(${i})">${e}</button>`
+    ).join('');
+    return `
+      <h2 class="sec">🛡️ Кланы Эльфов</h2>
+      <div class="panel muted">Вступи в клан или основай собственный, чтобы получать постоянный бонус к <b>Золоту и Опыту</b> во всех боях и делать ежедневные взносы!</div>
+      <div class="b-grid">${presets}</div>
+      <div class="panel">
+        <div class="b-head"><span>👑 Основать свой клан</span><span class="muted">Цена: 500 🪙</span></div>
+        <div class="muted" style="margin-bottom:6px">Выбери герб и название ордена:</div>
+        <div class="emblem-row">${emblems}</div>
+        <input class="clan-input" id="clanNameInput" maxlength="24" placeholder="Название клана (например, Тени Лориэна)">
+        <button class="btn btn-gold" ${state.gold < 500 ? 'disabled' : ''} onclick="createClan()">Создать клан (500 🪙)</button>
+      </div>`;
+  }
+
+  const cl = state.clan, need = clanXpNeed(cl.level), left = CLAN_MAX_DAILY_DONATIONS - cl.donatedToday;
+  const dons = CLAN_DONATIONS.map(d => {
+    let ok = left > 0;
+    if (d.key === 'gold' && state.gold < 300) ok = false;
+    if (d.key === 'wood' && (state.wood < 120 || state.ore < 15)) ok = false;
+    if (d.key === 'ingots' && state.ingots < 2) ok = false;
+    return `
+      <div class="panel" style="margin-bottom:0">
+        <div class="b-head"><span>${d.title}</span><span class="b-lvl">+${d.clanXp} XP</span></div>
+        <div class="muted" style="margin-bottom:8px">Взнос: <b>${d.costText}</b><br>Награда тебе: <b style="color:#86efac">${d.rewardText}</b> · +${d.contrib} вклада</div>
+        <button class="btn ${d.key === 'ingots' ? 'btn-gold' : ''}" ${ok ? '' : 'disabled'} onclick="donateClan('${d.key}')">Внести (${d.costText})</button>
+      </div>`;
+  }).join('');
+
+  return `
+    <h2 class="sec">🛡️ ${cl.icon} ${cl.name} <span class="muted">${cl.role}</span></h2>
+    <div class="panel">
+      <div class="b-head">
+        <span>Уровень клана: <b>${cl.level}</b> (Участников: ${cl.members}/25)</span>
+        <span class="b-lvl max">Бонус: +${clanBonusPct()}% XP и 🪙</span>
+      </div>
+      <div class="muted" style="margin-bottom:4px">Опыт клана: ${fmt(cl.xp)} / ${fmt(need)} · Твой вклад: <b style="color:#fde047">${cl.contrib}</b></div>
+      ${bar(cl.xp, need, 'gold')}
+    </div>
+
+    <div class="panel">
+      <div class="b-head"><span>🎁 Ежедневный взнос в казну</span><span class="muted">Доступно сегодня: <b>${left}/${CLAN_MAX_DAILY_DONATIONS}</b></span></div>
+      <div class="b-grid" style="margin-top:8px;margin-bottom:0">${dons}</div>
+    </div>
+
+    <div class="panel">
+      <div class="b-head"><span>🏛️ Клановая лавка</span><span class="muted">Вклад: <b>${cl.contrib}</b></span></div>
+      <div class="row" style="margin-top:6px">
+        <button class="btn btn-sm" ${cl.contrib < 30 ? 'disabled' : ''} onclick="buyClanShop('scrolls')">30 вклада → 5 📜 + 1 🧪</button>
+        <button class="btn btn-sm btn-gold" ${cl.contrib < 50 ? 'disabled' : ''} onclick="buyClanShop('arsenal')">50 вклада → 1 💣 + 1 🪨 + 1 🗝️</button>
+      </div>
+    </div>
+    <button class="btn btn-ghost" onclick="leaveClan()">Покинуть клан</button>`;
+}
+
+/* ============ ВСТРОЕННЫЙ ЭКРАН БОЯ (ПОД ШАПКОЙ HUD, БЕЗ МОДАЛОК) ============ */
+let replay = null;
+const AUTO_DELAY = 600, EVENT_DELAY = 130;
+
+function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin) {
+  const hp = Math.max(0, Math.round(f.hp)), dead = hp <= 0;
+  if (isLordDuel) {
+    const pct = clamp(hp / f.maxHp * 100, 0, 100);
+    const buff = ally && stoneSkin > 0 ? `<div class="buff-tag">🪨 Каменная кожа −50%</div>` : '';
+    return `<div class="fighter ${dead ? 'dead' : ''}" style="border-color:${f.color}88">
+      <div class="mini" style="border-color:${f.color}">${img(f.file, f.element, f.cls)}</div>
+      <div class="f-info">
+        <div class="f-name" style="color:${f.color}" title="${f.name}">${f.name}</div>
+        <div class="duel-hp-bar ${ally ? '' : 'enemy'}">
+          <i style="width:${pct}%"></i>
+          <span>❤️ ${fmt(hp)} / ${fmt(f.maxHp)}</span>
+        </div>
+        <div class="duel-stats">
+          <span class="duel-stat-pill" title="Атака">⚔️ ${fmt(f.atk)}</span>
+          <span class="duel-stat-pill" title="Броня">🛡️ ${f.armor}</span>
+        </div>
+        ${buff}
+      </div></div>`;
+  }
+  const rCls = ally && f.rarityRank ? `rar-${f.rarityRank}` : '';
+  return `<div class="fighter ${dead ? 'dead' : ''} ${focused ? 'focus' : ''}" style="border-color:${f.color}66" ${!ally && !dead ? `onclick="setFocus(${k})"` : ''}>
+    <div class="mini ${rCls}" style="${rCls ? '' : 'border-color:' + f.color}">${img(f.file, f.element, f.cls)}</div>
+    <div class="f-info">
+      <div class="f-name" style="color:${f.color}" title="${f.name}">${focused ? '🎯 ' : ''}${f.name}</div>
+      <div class="f-hp">❤️ ${fmt(hp)} / ${fmt(f.maxHp)}</div>
+      ${bar(hp, f.maxHp, ally ? '' : 'red')}
+    </div></div>`;
+}
+
+function renderBattle() {
+  const B = replay; if (!B) return;
+  const duel = B.mode === 'lord';
+  $('battleField').classList.toggle('duel-mode', duel);
+  $('battleAllies').innerHTML = rich(
+    `<div class="col-title">${duel ? '👑 Твой Лорд' : '🛡️ Твой отряд'}</div>` +
+    B.allies.map((f, k) => fighterRow(f, true, k, false, duel, B.stoneSkin)).join('')
+  );
+  $('battleEnemies').innerHTML = rich(
+    `<div class="col-title">${duel ? '👹 Противник' : '👹 Враги · нажми для 🎯'}</div>` +
+    B.enemies.map((f, k) => fighterRow(f, false, k, f === B.focus && f.hp > 0, duel, false)).join('')
+  );
+  $('battleStatus').textContent = duel ? `Дуэль 1 на 1 · Раунд ${B.round}` : `Волна ${B.w + 1}/${B.waves.length} · Раунд ${B.round}`;
+}
+
+function logLine(html) {
+  const lg = $('battleLog');
+  lg.insertAdjacentHTML('beforeend', rich(html) + '<br>');
+  lg.scrollTop = lg.scrollHeight;
+}
+
+function startBattle(title, allies, waves, opts, onEnd) {
+  if (replay) { clearTimeout(replay.tickTimer); clearTimeout(replay.autoTimer); }
+  const mode = (opts && opts.mode) || 'squad';
+  allies.forEach(f => { f.side = 'a'; });
+  const B = replay = {
+    title, mode, allies, waves, w: 0, enemies: waves[0], focus: null,
+    round: 0, waveRounds: 0, uses: 0, maxUses: mode === 'lord' ? 3 : 2,
+    rageNext: false, rageOn: false, stoneSkin: 0,
+    busy: false, auto: false, done: false, opts: opts || {}, onEnd, tickTimer: null, autoTimer: null
+  };
+  B.enemies.forEach(f => { f.side = 'e'; });
+  B.focus = B.enemies[0];
+
+  $('view').hidden = true;
+  $('battleScreen').hidden = false;
+  $('battleTitle').textContent = title;
+  $('battleLog').innerHTML = '';
+  $('battleSummary').innerHTML = '';
+  logLine(mode === 'lord'
+    ? `<b style="color:#fbbf24">🐺 Дуэль началась!</b> Используй удар Лорда или расходники.`
+    : `<b style="color:#fbbf24">⚔️ Волна 1/${waves.length}</b> — выбери цель 🎯 и нажми «Атаковать»`);
+  renderBattle();
+  renderControls();
+  window.scrollTo(0, 0);
+}
+
+function setFocus(k) {
+  const B = replay; if (!B || B.done || B.mode === 'lord') return;
+  const f = B.enemies[k];
+  if (f && f.hp > 0) { B.focus = f; renderBattle(); }
+}
+
+function attackTurn() {
+  const B = replay; if (!B || B.done || B.busy) return;
+  clearTimeout(B.autoTimer);
+  B.busy = true;
+  renderControls();
+  const gen = roundGen(B);
+  const tick = () => {
+    const n = gen.next();
+    if (n.done) return endRound();
+    logLine(n.value.text);
+    renderBattle();
+    B.tickTimer = setTimeout(tick, EVENT_DELAY);
+  };
+  tick();
+}
+
+function endRound() {
+  const B = replay; if (!B) return;
+  B.busy = false;
+  const enemiesAlive = alive(B.enemies).length;
+  if (!alive(B.allies).length || (enemiesAlive && B.waveRounds >= 40)) return finishBattle(false);
+  if (!enemiesAlive) {
+    if (B.w >= B.waves.length - 1) return finishBattle(true);
+    B.allies.forEach(a => { if (a.hp > 0) a.hp = Math.min(a.maxHp, a.hp + a.maxHp * 0.3); });
+    B.w++; B.waveRounds = 0; B.enemies = B.waves[B.w];
+    B.enemies.forEach(f => { f.side = 'e'; });
+    B.focus = B.enemies[0];
+    logLine(`<b style="color:#fbbf24">⚔️ Волна ${B.w + 1}/${B.waves.length}</b> — отряд восстановил 30% HP`);
+  } else if (!B.focus || B.focus.hp <= 0) {
+    B.focus = alive(B.enemies)[0] || null;
+  }
+  renderBattle();
+  renderControls();
+  if (B.auto) B.autoTimer = setTimeout(attackTurn, AUTO_DELAY);
+}
+
+function toggleAuto() {
+  const B = replay; if (!B || B.done) return;
+  B.auto = !B.auto;
+  clearTimeout(B.autoTimer);
+  if (B.auto && !B.busy) B.autoTimer = setTimeout(attackTurn, AUTO_DELAY);
+  renderControls();
+}
+
+function finishBattle(win) {
+  const B = replay; if (!B || B.done) return;
+  B.done = true; B.busy = false;
+  clearTimeout(B.tickTimer); clearTimeout(B.autoTimer);
+  const html = B.onEnd({ win, survivors: alive(B.allies).length });
+  save();
+  renderHUD();
+  renderBattle();
+  $('battleSummary').innerHTML = rich(html + `<button class="btn btn-ghost" onclick="closeBattle(true)">← Вернуться в раздел</button>`);
+  renderControls();
+  $('battleSummary').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function renderControls() {
+  const B = replay; if (!B) return;
+  const used = B.uses, locked = B.done || B.busy;
+  const shortNames = { heal: 'Лечение', bomb: 'Бомба', skin: 'Кам. кожа', rage: 'Ярость' };
+  const keys = B.mode === 'lord' ? ['heal', 'bomb', 'skin'] : ['heal', 'rage'];
+  const potions = keys.map(k => {
+    const p = POTIONS[k], n = state.potions[k] || 0;
+    const shortTxt = k === 'heal'
+      ? (B.mode === 'lord' ? '+35% HP (ход)' : '+30% HP')
+      : (k === 'bomb' ? '145% АТК (ход)' : (k === 'skin' ? '−50% урона (ход)' : '+35% атаки'));
+    return `<button class="potion-btn" title="${p.name}: ${p.short}" ${locked || used >= B.maxUses || n < 1 ? 'disabled' : ''} onclick="usePotion('${k}')">${p.token}<span><b>${shortNames[k]} ×${n}</b><small>${shortTxt}</small></span></button>`;
+  }).join('');
+
+  $('potionRow').innerHTML = rich(`
+    <div class="ctl-row">
+      <button class="btn btn-red atk-btn" ${locked ? 'disabled' : ''} onclick="attackTurn()">${B.mode === 'lord' ? '⚔️ Удар Лорда (Ход)' : '⚔️ Атаковать (Ход)'}</button>
+      <button class="btn auto-btn ${B.auto ? 'on' : ''}" ${B.done ? 'disabled' : ''} onclick="toggleAuto()">⏩ Автобой: ${B.auto ? 'ВКЛ' : 'ВЫКЛ'}</button>
+    </div>
+    <div class="potion-line">${potions}</div>
+    <div class="muted potion-info">Расходников за бой: ${used}/${B.maxUses}${B.mode === 'lord' ? ' (использование тратит ход)' : ''}${!B.done && B.rageNext ? ' · 🔥 ярость +35% готова' : ''}${!B.done && B.stoneSkin > 0 ? ' · 🪨 кам. кожа −50% активна' : ''}</div>`);
+}
+
+function usePotion(k) {
+  const B = replay; if (!B || B.done || B.busy) return;
+  if (B.uses >= B.maxUses) return toast(`Лимит расходников за бой: ${B.maxUses}`, 'pot_lim');
+  if ((state.potions[k] || 0) < 1) return toast('Нет в запасе — создай в Городе (Алхимия) или добудь в Охоте!', 'no_pot');
+
+  state.potions[k]--;
+  B.uses++;
+
+  /* В дуэли Лорда 1v1 любой расходник заменяет удар Лорда, тратит его ход и передаёт ход врагу */
+  if (B.mode === 'lord') {
+    clearTimeout(B.autoTimer);
+    B.busy = true;
+    B.round++;
+    B.waveRounds++;
+    const lord = B.allies[0], foe = alive(B.enemies)[0];
+    logLine(`<b style="color:#64748b">— Раунд ${B.round} —</b>`);
+    if (lord && lord.regen && lord.hp < lord.maxHp) {
+      lord.hp = Math.min(lord.maxHp, lord.hp + lord.maxHp * lord.regen);
+    }
+    if (k === 'heal' && lord) {
+      const h = Math.min(lord.maxHp - lord.hp, lord.maxHp * 0.35);
+      lord.hp += h;
+      logLine(`<span style="color:#4ade80">🧪 Лорд пьёт Зелье исцеления: +35% HP (+${Math.round(h)} HP)</span>`);
+    } else if (k === 'bomb' && lord && foe) {
+      const dmg = Math.max(20, Math.round(lord.atk * 1.45));
+      foe.hp -= dmg;
+      logLine(`<span style="color:#fb923c">💣 Лорд бросает Огненную бомбу (145% АТК): <b>${dmg}</b> чистого урона в обход брони по ${foe.name}${foe.hp <= 0 ? ' ☠' : ''}</span>`);
+    } else if (k === 'skin') {
+      B.stoneSkin = 2;
+      logLine(`<span style="color:#bae6fd">🪨 Лорд активирует Каменную кожу: входящий урон врага снижен на 50%!</span>`);
+    }
+    save(); renderHUD(); renderBattle(); renderControls();
+
+    if (!foe || foe.hp <= 0) {
+      B.tickTimer = setTimeout(() => endRound(), EVENT_DELAY);
+      return;
+    }
+    /* Ответный ход противника сразу после действия Лорда */
+    B.tickTimer = setTimeout(() => {
+      if (!replay || replay !== B || B.done) return;
+      if (foe.hp > 0 && lord.hp > 0) {
+        logLine(strike(foe, lord, B, false));
+        renderBattle();
+      }
+      B.tickTimer = setTimeout(() => endRound(), EVENT_DELAY);
+    }, 220);
+    return;
+  }
+
+  /* В боях отряда 5v5 */
+  if (k === 'heal') {
+    let total = 0;
+    B.allies.forEach(a => {
+      if (a.hp > 0) {
+        const h = Math.min(a.maxHp - a.hp, a.maxHp * 0.30);
+        a.hp += h; total += h;
+      }
+    });
+    logLine(`<span style="color:#4ade80">🧪 Зелье исцеления: отряд +30% HP (восстановлено ${Math.round(total)})</span>`);
+  } else if (k === 'rage') {
+    B.rageNext = true;
+    logLine(`<span style="color:#f97316">⚗️ Эликсир ярости: +35% урона отряда в ближайший ход</span>`);
+  }
+  save(); renderHUD(); renderBattle(); renderControls();
+}
+
+function closeBattle(force) {
+  if (replay && !replay.done && !force) {
+    if (replay.busy) return toast('Дождись завершения удара', 'wait_turn');
+    if (!confirm('Отступить с поля боя? Потраченная энергия/ключ не вернутся.')) return;
+    finishBattle(false);
+  }
+  if (replay) { clearTimeout(replay.tickTimer); clearTimeout(replay.autoTimer); }
+  replay = null;
+  $('battleScreen').hidden = true;
+  $('view').hidden = false;
+  render();
+}
+
+/* ============ ГЛАВНЫЙ РЕНДЕР И ТАЙМЕР ЭНЕРГИИ ============ */
+function render() {
+  renderHUD();
+  if (replay) {
+    $('view').hidden = true;
+    $('battleScreen').hidden = false;
+    return;
+  }
+  $('battleScreen').hidden = true;
+  $('view').hidden = false;
+  const views = {
+    citadel: renderCitadel,
+    campaign: renderCampaign,
+    hunt: renderHunt,
+    arena: renderArena,
+    rifts: renderRifts,
+    hero: renderHero,
+    training: renderHero,
+    army: renderHero,
+    city: renderCity,
+    clans: renderClans
+  };
+  $('view').innerHTML = rich((views[ui.tab] || renderCitadel)());
+}
+
+if (typeof document !== 'undefined' && $('hud')) {
+  state = loadState();
+  syncEnergy();
+  render();
+  setInterval(() => {
+    const prev = state.energy;
+    const sec = syncEnergy();
+    const vEl = $('hudEnVal'), tEl = $('hudEnTimer'), bEl = $('hudEnBar');
+    const maxEn = getMaxEnergy();
+    if (vEl && tEl && bEl) {
+      vEl.textContent = `${state.energy}/${maxEn}`;
+      tEl.textContent = state.energy >= maxEn ? 'макс.' : `+1/${sec}с`;
+      bEl.style.width = `${clamp(state.energy / maxEn * 100, 0, 100)}%`;
+    }
+    if (state.energy !== prev && ui.tab === 'citadel' && !replay) render();
+  }, 1000);
+}
