@@ -344,7 +344,7 @@ function makeFighter(unit, element, hp, atk, armor, crit, fx, uid) {
   const maxHp = Math.round(hp * (1 + fx.hpPct));
   return {
     uid, unitId: unit.id, name: unit.name, file: unit.file, cls: unit.cls, tier: unit.tier,
-    element, suffix: el.suffix, color: el.color, strongVs: el.strongVs,
+    element, color: el.color, strongVs: el.strongVs,
     maxHp, hp: maxHp, atk: Math.round(atk * (1 + fx.atkPct)), armor: Math.round(armor),
     crit: Math.max(0, crit + fx.critChance), critDmg: 1.5 + fx.critDmg,
     doubleShot: fx.doubleShot, armorPen: fx.armorPen, thorns: fx.thorns,
@@ -556,7 +556,7 @@ function buildCampaignFoe(g) {
   return {
     uid: 'foe_' + g, unitId: foe.file, name: (si.boss ? '👹 ' : '') + foe.name,
     file: foe.file, cls: foe.cls, tier: si.ch + 1,
-    element: foe.el, suffix: el.suffix, color: el.color, strongVs: null,
+    element: foe.el, color: el.color, strongVs: null,
     maxHp: foe.hp, hp: foe.hp, atk: foe.atk, armor: foe.armor,
     crit: si.boss ? 0.12 : 0.06, critDmg: 1.5,
     doubleShot: 0, armorPen: 0, thorns: 0, dmgReduce: 0, healAura: 0,
