@@ -262,3 +262,18 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .chest-box { width: 100%; max-width: 390px; background: linear-gradient(180deg, #171f30, #101521); border: 2px solid var(--gold); border-radius: 18px; padding: 18px 14px; text-align: center; box-shadow: 0 0 36px rgba(251,191,36,.3); }
 .chest-ico { font-size: 3.4rem; margin: 4px 0 8px; filter: drop-shadow(0 4px 12px rgba(251,191,36,.45)); }
 .chest-loot { background: #0a0e16; border: 1px solid var(--border); border-radius: 11px; padding: 10px; margin: 10px 0; font-size: .82rem; line-height: 1.55; }
+
+/* ===== Модалка входа/регистрации и синхронизация ===== */
+.auth-modal { position: fixed; inset: 0; background: radial-gradient(circle at 50% 20%, rgba(16,185,129,.12), rgba(3,5,10,.94) 68%); z-index: 280; display: flex; align-items: center; justify-content: center; padding: 14px; backdrop-filter: blur(8px); }
+.auth-modal[hidden] { display: none; }
+.auth-box { width: 100%; max-width: 390px; background: linear-gradient(180deg, #161d2e, #0f1420); border: 1.5px solid #2d3b56; border-radius: 18px; padding: 18px 16px; box-shadow: 0 12px 42px rgba(0,0,0,.7), 0 0 28px rgba(16,185,129,.15); }
+.auth-title { text-align: center; margin-bottom: 12px; }
+.auth-title h2 { font-size: 1.12rem; color: #f8fafc; margin-bottom: 2px; }
+.auth-notice { background: rgba(16,185,129,.14); border: 1px solid #166534; color: #bbf7d0; border-radius: 10px; padding: 8px 10px; font-size: .75rem; margin-bottom: 10px; line-height: 1.4; }
+.auth-err { background: rgba(239,68,68,.15); border: 1px solid #991b1b; color: #fecaca; border-radius: 9px; padding: 7px 10px; font-size: .75rem; margin-bottom: 9px; }
+.auth-field { margin-bottom: 8px; }
+.auth-field label { display: block; font-size: .71rem; color: var(--muted); margin-bottom: 3px; font-weight: 600; }
+.auth-input { width: 100%; background: #090d16; border: 1px solid var(--border); color: var(--text); border-radius: 9px; padding: 9px 11px; font-size: .86rem; outline: none; }
+.auth-input:focus { border-color: var(--common); }
+.sync-pill { font-size: .64rem; color: #86efac; white-space: nowrap; }
+.sync-pill.saving { color: #fde047; }

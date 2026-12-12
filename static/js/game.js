@@ -2,6 +2,16 @@
 /* Elven Legacy: Rift Awakening — игровая логика (v3 Xaos Edition) */
 
 const SAVE_KEY = 'elven_legacy_v3';
+const TOKEN_KEY = 'elven_auth_token';
+let authToken = localStorage.getItem(TOKEN_KEY) || '';
+let currentUser = null;
+let serverOffsetMs = 0;
+let saveDebounceTimer = null;
+let isSavingServer = false;
+const serverNow = () => Date.now() + serverOffsetMs;
+function syncServerTime(ms) {
+  if (typeof ms === 'number' && ms > 0) serverOffsetMs = ms - Date.now();
+}
 const $ = id => document.getElementById(id);
 const fmt = n => Math.floor(n).toLocaleString('ru-RU');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -40,7 +50,7 @@ function defaultState() {
   return {
     player: { level: 1, xp: 0 },
     energy: BASE_ENERGY,
-    energyTs: Date.now(),
+    energyTs: serverNow(),
     gold: 1600,
     gems: 20,
     ingots: 15,
@@ -63,11 +73,10 @@ function defaultState() {
   };
 }
 
-function loadState() {
+function normalizeSaveObj(p) {
   try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return defaultState();
-    const p = JSON.parse(raw), d = defaultState();
+    if (!p || typeof p !== 'object') return defaultState();
+    const d = defaultState();
     const s = Object.assign(d, p);
     s.player = Object.assign(defaultState().player, p.player);
     s.contracts = Object.assign(defaultState().contracts, p.contracts);
@@ -85,7 +94,7 @@ function loadState() {
     s.clan = p.clan ? Object.assign({ level: 1, xp: 0, contrib: 0, donatedToday: 0, lastDay: '' }, p.clan) : null;
     const maxEn = maxEnergyAt(s.player.level, s.training.stamina || 0);
     s.energy = typeof p.energy === 'number' ? clamp(p.energy, 0, maxEn) : maxEn;
-    s.energyTs = typeof p.energyTs === 'number' ? p.energyTs : Date.now();
+    s.energyTs = typeof p.energyTs === 'number' ? p.energyTs : serverNow();
     const clearedCh = Math.floor(((s.campaign && s.campaign.cleared) || 0) / STAGES_PER_CHAPTER);
     s.cards = {};
     Object.keys(p.cards || {}).forEach(k => {
@@ -102,8 +111,60 @@ function loadState() {
   }
 }
 
-function save() {
+function getLocalSaveRaw() {
+  for (const k of [SAVE_KEY, 'elven_legacy_v2']) {
+    try {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch (e) { }
+  }
+  return null;
+}
+
+function loadState() {
+  return normalizeSaveObj(getLocalSaveRaw());
+}
+
+async function pushSaveToServer() {
+  if (!authToken || !state) return;
+  isSavingServer = true;
+  try {
+    const res = await fetch('/api/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({
+        save_json: state,
+        lord_level: state.player.level,
+        total_power: lordPower() + squadPower()
+      })
+    });
+    if (res.status === 401) {
+      logout(true);
+      return;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      syncServerTime(data.server_time_ms);
+    }
+  } catch (e) {
+    console.warn('Server save failed:', e);
+  } finally {
+    isSavingServer = false;
+  }
+}
+
+function save(immediate) {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+  if (!authToken) return;
+  clearTimeout(saveDebounceTimer);
+  if (immediate) {
+    pushSaveToServer();
+  } else {
+    saveDebounceTimer = setTimeout(() => { pushSaveToServer(); }, 2200);
+  }
 }
 
 /* ============ ЭНЕРГИЯ (безлимитная Выносливость +5 за Ур. Лорда, ускорение регенерации) ============ */
@@ -119,7 +180,7 @@ function getEnergyRegenSec() {
 }
 function syncEnergy() {
   if (!state) return 0;
-  const now = Date.now(), maxEn = getMaxEnergy();
+  const now = serverNow(), maxEn = getMaxEnergy();
   if (state.energy >= maxEn) {
     state.energy = maxEn;
     state.energyTs = now;
@@ -142,7 +203,7 @@ function spendEnergy(n) {
     toast(`⚡ Недостаточно энергии (нужно ${n} ⚡, у тебя ${state.energy} ⚡)`, 'no_energy');
     return false;
   }
-  if (state.energy >= getMaxEnergy()) state.energyTs = Date.now();
+  if (state.energy >= getMaxEnergy()) state.energyTs = serverNow();
   state.energy -= n;
   save();
   return true;
@@ -442,7 +503,7 @@ function addAccountXp(n) {
     state.keys += 1;
     state.ingots += 2;
     state.energy = getMaxEnergy();
-    state.energyTs = Date.now();
+    state.energyTs = serverNow();
   }
   if (ups) {
     toast(`🎉 Уровень Лорда ${p.level}! Макс. энергия +${ups * ENERGY_PER_ACC_LVL} (${getMaxEnergy()} ⚡), +${ups * 250} 🪙, +${ups * 5} 💎, +${ups * 2} 🟨`, 'lvl_up', ups);
@@ -616,7 +677,7 @@ function claimOpenChapterChest() {
   addAccountXp(xp);
   activeChest.opened = true;
   activeChest.loot = { xp, gold, scrolls, ingots, gems, dup };
-  save();
+  save(true);
   renderHUD();
   renderChapterChestModal();
 }
@@ -849,7 +910,7 @@ function upgradeTraining(key) {
     const gainEn = getMaxEnergy() - prevMaxEn;
     state.energy = Math.min(getMaxEnergy(), state.energy + gainEn);
   }
-  save();
+  save(true);
   render();
   const st = TRAINING_STATS.find(x => x.key === key);
   toast(`${st.icon} ${st.name}: Ур. ${plan.target}${plan.milestones ? ' (×2 рубеж!)' : ''}`, 'train_' + key, plan.steps);
@@ -892,7 +953,7 @@ function levelUp(id, n) {
     state.scrolls -= sc; state.gold -= gc; c.level++; c.xp = 0; done++;
   }
   if (!done) return toast('Не хватает свитков 📜 или золота 🪙', 'no_lvl_res');
-  save(); render();
+  save(true); render();
   toast(`⬆️ ${UNIT(id).name}: Ур. ${c.level}`, 'card_lvl_' + id, done);
 }
 
@@ -905,7 +966,7 @@ function starUp(id) {
     if (c.dupes < dupNeed) return toast(`Нужно ${dupNeed} дубл. для ${c.stars + 1}★`, 'no_dup_' + id);
     c.dupes -= dupNeed;
     c.stars++;
-    save(); render();
+    save(true); render();
     toast(`⭐ ${u.name}: ${c.stars}/5★ (+5% к HP и Атаке)!`, 'card_star_' + id, 1);
     return;
   }
@@ -918,7 +979,7 @@ function starUp(id) {
   c.rank++;
   c.stars = 0;
   const nr = cardRarity(c);
-  save(); render();
+  save(true); render();
   toast(`🔥 ПРОРЫВ РАНГА! ${u.name} → ${nr.dot} ${nr.name} 0/5★ (+${nr.bonusPct}% статов, макс. ${nr.maxLvl} ур.)`, 'card_brk_' + id, 1);
 }
 
@@ -926,7 +987,7 @@ function polishUp(id) {
   const c = state.cards[id], cost = polishCost(c.polish);
   if (c.polish >= MAX_POLISH || state.ore < cost) return;
   state.ore -= cost; c.polish++;
-  save(); render();
+  save(true); render();
   toast(`🛡️ ${UNIT(id).name}: ламинирование +${c.polish}`, 'card_pol_' + id, 1);
 }
 
@@ -941,7 +1002,7 @@ function awaken(id, el) {
   if (c.awakened.includes(el)) { c.element = el; save(); render(); return; }
   if (state.contracts[el] < u.cCost) return toast(`Нужно ${u.cCost} ${ELEMENTS[el].emoji} контрактов`, 'no_cnt');
   state.contracts[el] -= u.cCost; c.awakened.push(el); c.element = el;
-  save(); render();
+  save(true); render();
   toast(`${ELEMENTS[el].emoji} ${u.name} пробуждён: ${ELEMENTS[el].name}!`, 'awk_' + id);
 }
 
@@ -1048,7 +1109,7 @@ function testResources() {
   syncEnergy();
   addAccountXp(200);
   state.energy = getMaxEnergy();
-  state.energyTs = Date.now();
+  state.energyTs = serverNow();
   state.gold += 85000;
   state.gems += 50;
   state.ingots += 60;
@@ -1077,7 +1138,7 @@ function resetAll() {
   ui.cardId = null;
   ui.huntLootHtml = '';
   state = defaultState();
-  save(); render();
+  save(true); render();
   toast('Прогресс сброшен', 'reset_all');
 }
 
@@ -1225,9 +1286,12 @@ function renderCitadel() {
       <div class="lord-banner">
         <div class="lord-ava">${img('archers_t7_eternal_hunt_lord', 'ancient', 'archers')}</div>
         <div style="flex:1;min-width:0">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <b>👑 Эльфийский Лорд</b>
-            <span class="b-lvl">Мощь: ${fmt(lordPower())}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+            <b>👑 ${currentUser || 'Эльфийский Лорд'}</b>
+            <div style="display:flex;align-items:center;gap:5px">
+              <span class="b-lvl">Мощь: ${fmt(lordPower())}</span>
+              <button class="hud-btn" onclick="logout()" title="Выйти из аккаунта">Выйти</button>
+            </div>
           </div>
           <div class="lord-stats-inline">
             <span>❤️ ${fmt(lord.maxHp)}</span>
@@ -1845,7 +1909,7 @@ function finishBattle(win) {
   B.done = true; B.busy = false;
   clearTimeout(B.tickTimer); clearTimeout(B.autoTimer);
   const html = B.onEnd({ win, survivors: alive(B.allies).length });
-  save();
+  save(true);
   renderHUD();
   renderBattle();
   $('battleSummary').innerHTML = rich(html + `<button class="btn btn-ghost" onclick="closeBattle(true)">← Вернуться в раздел</button>`);
@@ -1979,11 +2043,162 @@ function render() {
   $('view').innerHTML = rich((views[ui.tab] || renderCitadel)());
 }
 
+/* ============ ВХОД И РЕГИСТРАЦИЯ ============ */
+const authUi = { mode: 'login', err: '', busy: false };
+
+function openAuthModal(mode) {
+  authUi.mode = mode || authUi.mode || 'login';
+  authUi.err = '';
+  authUi.busy = false;
+  $('authModal').hidden = false;
+  renderAuthModal();
+}
+
+function renderAuthModal() {
+  const isReg = authUi.mode === 'register';
+  const hasLocal = !!getLocalSaveRaw();
+  $('authBox').innerHTML = rich(`
+    <div class="auth-title">
+      <h2>🌿 Наследие Эльфов</h2>
+      <div class="muted">Rift Awakening · Серверное сохранение</div>
+    </div>
+    <div class="sub-tabs">
+      <button type="button" class="sub-tab ${!isReg ? 'active' : ''}" onclick="authUi.mode='login';authUi.err='';renderAuthModal()">Вход</button>
+      <button type="button" class="sub-tab ${isReg ? 'active' : ''}" onclick="authUi.mode='register';authUi.err='';renderAuthModal()">Регистрация</button>
+    </div>
+    ${isReg && hasLocal ? `<div class="auth-notice">💾 <b>Найден локальный прогресс</b> — он будет автоматически перенесён в ваш новый аккаунт!</div>` : ''}
+    ${authUi.err ? `<div class="auth-err">⚠️ ${authUi.err}</div>` : ''}
+    <form onsubmit="submitAuth(event)">
+      <div class="auth-field">
+        <label for="authUser">Имя Лорда (3–20 символов)</label>
+        <input class="auth-input" id="authUser" type="text" minlength="3" maxlength="20" required autocomplete="username" placeholder="Например, Eldrin">
+      </div>
+      <div class="auth-field">
+        <label for="authPass">Пароль (от 4 символов)</label>
+        <input class="auth-input" id="authPass" type="password" minlength="4" required autocomplete="${isReg ? 'new-password' : 'current-password'}" placeholder="••••">
+      </div>
+      <button class="btn ${isReg ? 'btn-gold' : ''}" style="margin-top:6px" type="submit" ${authUi.busy ? 'disabled' : ''}>
+        ${authUi.busy ? 'Подключение...' : (isReg ? '⚔️ Создать аккаунт и начать' : '🔑 Войти в Цитадель')}
+      </button>
+    </form>
+  `);
+}
+
+async function submitAuth(e) {
+  e.preventDefault();
+  if (authUi.busy) return;
+  const username = ($('authUser') ? $('authUser').value : '').trim();
+  const password = $('authPass') ? $('authPass').value : '';
+  const isReg = authUi.mode === 'register';
+  if (username.length < 3 || username.length > 20) {
+    authUi.err = 'Логин должен быть от 3 до 20 символов';
+    return renderAuthModal();
+  }
+  if (password.length < 4) {
+    authUi.err = 'Пароль должен быть не короче 4 символов';
+    return renderAuthModal();
+  }
+  authUi.busy = true;
+  authUi.err = '';
+  renderAuthModal();
+  try {
+    const body = { username, password };
+    if (isReg) {
+      const localSave = getLocalSaveRaw();
+      if (localSave) {
+        body.initial_save = normalizeSaveObj(localSave);
+        body.lord_level = body.initial_save.player.level;
+        state = body.initial_save;
+        body.total_power = lordPower() + squadPower();
+      } else {
+        const def = defaultState();
+        body.initial_save = def;
+        body.lord_level = 1;
+        state = def;
+        body.total_power = lordPower() + squadPower();
+      }
+    }
+    const res = await fetch(isReg ? '/api/register' : '/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      authUi.busy = false;
+      authUi.err = data.detail || 'Ошибка авторизации';
+      return renderAuthModal();
+    }
+    authToken = data.token;
+    currentUser = data.username;
+    localStorage.setItem(TOKEN_KEY, authToken);
+    syncServerTime(data.server_time_ms);
+    state = data.save_json ? normalizeSaveObj(data.save_json) : defaultState();
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
+    $('authModal').hidden = true;
+    authUi.busy = false;
+    syncEnergy();
+    ui.tab = 'citadel';
+    ui.cardId = null;
+    render();
+    toast(isReg ? `👑 Добро пожаловать, ${currentUser}!` : `👑 С возвращением, ${currentUser}!`, 'auth_ok');
+  } catch (err) {
+    authUi.busy = false;
+    authUi.err = 'Сервер недоступен';
+    renderAuthModal();
+  }
+}
+
+function logout(silent) {
+  clearTimeout(saveDebounceTimer);
+  if (replay) closeBattle(true);
+  authToken = '';
+  currentUser = null;
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(SAVE_KEY);
+  localStorage.removeItem('elven_legacy_v2');
+  state = defaultState();
+  openAuthModal('login');
+  if (!silent) toast('Вы вышли из аккаунта', 'logout');
+}
+
+async function bootGame() {
+  state = defaultState();
+  if (!authToken) {
+    render();
+    openAuthModal(getLocalSaveRaw() ? 'register' : 'login');
+    return;
+  }
+  try {
+    const res = await fetch('/api/me', {
+      headers: { 'Authorization': 'Bearer ' + authToken }
+    });
+    if (!res.ok) {
+      authToken = '';
+      localStorage.removeItem(TOKEN_KEY);
+      render();
+      openAuthModal('login');
+      return;
+    }
+    const data = await res.json();
+    currentUser = data.username;
+    syncServerTime(data.server_time_ms);
+    state = data.save_json ? normalizeSaveObj(data.save_json) : defaultState();
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    syncEnergy();
+    render();
+  } catch (e) {
+    state = loadState();
+    syncEnergy();
+    render();
+    toast('Оффлайн-режим: нет связи с сервером', 'offline');
+  }
+}
+
 if (typeof document !== 'undefined' && $('hud')) {
-  state = loadState();
-  syncEnergy();
-  render();
+  bootGame();
   setInterval(() => {
+    if (!state || !$('authModal').hidden) return;
     const prev = state.energy;
     const sec = syncEnergy();
     const vEl = $('hudEnVal'), tEl = $('hudEnTimer'), bEl = $('hudEnBar');
