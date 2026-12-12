@@ -277,3 +277,24 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .auth-input:focus { border-color: var(--common); }
 .sync-pill { font-size: .64rem; color: #86efac; white-space: nowrap; }
 .sync-pill.saving { color: #fde047; }
+
+/* ===== Профиль и кастомизация Лорда ===== */
+.profile-box { max-width: 440px; max-height: 90vh; overflow-y: auto; }
+.lord-banner.clickable { cursor: pointer; }
+.lord-ava.lframe-emerald { border-color: #10b981; box-shadow: 0 0 10px rgba(16,185,129,.45); }
+.lord-ava.lframe-frost   { border-color: #38bdf8; box-shadow: 0 0 10px rgba(56,189,248,.48); }
+.lord-ava.lframe-fire    { border-color: #f97316; box-shadow: 0 0 10px rgba(249,115,22,.48); }
+.lord-ava.lframe-gold    { border-color: #facc15; box-shadow: 0 0 12px rgba(250,204,21,.55); }
+.lord-ava.lframe-mythic  { border-color: #fb7185; box-shadow: 0 0 14px rgba(251,113,133,.65); }
+.avatar-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+.avatar-opt { aspect-ratio: 1/1; border-radius: 10px; overflow: hidden; border: 2px solid var(--border); background: #07090d; cursor: pointer; padding: 0; }
+.avatar-opt.active { border-color: var(--gold); box-shadow: 0 0 10px rgba(250,204,21,.5); }
+.avatar-opt img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.frame-row { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.frame-opt { flex: 1; min-width: 60px; padding: 6px 4px; border-radius: 8px; border: 2px solid var(--border); background: var(--panel2); color: var(--text); font-size: .7rem; font-weight: 700; cursor: pointer; text-align: center; }
+.frame-opt.active { background: #1e293b; }
+.title-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+.title-opt { padding: 7px 8px; border-radius: 9px; border: 1px solid var(--border); background: var(--panel2); color: var(--text); font-size: .72rem; text-align: left; cursor: pointer; }
+.title-opt.active { border-color: var(--common); background: rgba(16,185,129,.15); }
+.title-opt:disabled { opacity: .45; cursor: not-allowed; }
+.prof-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #0a0e16; border: 1px solid var(--border); border-radius: 10px; padding: 9px; font-size: .75rem; }

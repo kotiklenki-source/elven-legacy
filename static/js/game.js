@@ -62,6 +62,8 @@ function defaultState() {
     trophies: 0,
     potions: { heal: 3, bomb: 2, skin: 2, rage: 2 },
     training: { stamina: 0, hp: 0, atk: 0, armor: 0, crit: 0 },
+    profile: { lord_name: '', avatar_id: 'lord_gold', frame_id: 'gold', title_id: 'scout' },
+    stats: { wins: 0 },
     clan: null,
     contracts: { frost: 2, infernal: 2, ancient: 2, void: 2 },
     buildings: { archers: 2, ents: 2 },
@@ -87,6 +89,8 @@ function normalizeSaveObj(p) {
     s.arena = Object.assign(defaultState().arena, p.arena);
     s.potions = Object.assign(defaultState().potions, p.potions);
     s.training = Object.assign(defaultState().training, p.training);
+    s.profile = Object.assign(defaultState().profile, p.profile);
+    s.stats = Object.assign(defaultState().stats, p.stats);
     s.training.crit = clamp(s.training.crit || 0, 0, MAX_CRIT_TRAINING);
     s.wood = typeof p.wood === 'number' ? p.wood : 180;
     s.gems = typeof p.gems === 'number' ? p.gems : 20;
@@ -353,8 +357,27 @@ function makeFighter(unit, element, hp, atk, armor, crit, fx, uid) {
   };
 }
 
+function lordProfile() {
+  return state.profile || defaultState().profile;
+}
+function lordDisplayName() {
+  return (lordProfile().lord_name || '').trim() || currentUser || 'Эльфийский Лорд';
+}
+function lordAvatarObj() {
+  const id = lordProfile().avatar_id;
+  return LORD_AVATARS.find(a => a.id === id) || LORD_AVATARS[0];
+}
+function lordFrameObj() {
+  const id = lordProfile().frame_id;
+  return LORD_FRAMES.find(f => f.id === id) || LORD_FRAMES[3];
+}
+function lordTitleObj() {
+  const id = lordProfile().title_id;
+  const t = LORD_TITLES.find(x => x.id === id) || LORD_TITLES[0];
+  return state.player.level >= t.reqLvl ? t : LORD_TITLES[0];
+}
 function buildLord() {
-  const p = state.player, tr = state.training;
+  const p = state.player, tr = state.training, av = lordAvatarObj();
   const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65;
   const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12;
   const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5;
@@ -362,8 +385,8 @@ function buildLord() {
   const fx = emptyFx();
   fx.regen = 0.03;
   fx.critDmg = effLevels(tr.crit) * 0.02;
-  const pseudoUnit = { id: 'lord', name: '👑 Эльфийский Лорд', file: 'archers_t7_eternal_hunt_lord', cls: 'archers', tier: 7 };
-  return makeFighter(pseudoUnit, 'ancient', hp, atk, armor, crit, fx, 'lord');
+  const pseudoUnit = { id: 'lord', name: '👑 ' + lordDisplayName(), file: av.file, cls: av.cls, tier: 7 };
+  return makeFighter(pseudoUnit, av.el, hp, atk, armor, crit, fx, 'lord');
 }
 
 function buildAlly(unitId) {
@@ -596,7 +619,7 @@ function fightCampaign(g) {
     if (res.win) {
       const r = campaignRewards(g), first = g === state.campaign.cleared;
       state.gold += r.gold; state.wood += r.wood; state.ore += r.ore;
-      if (first) state.campaign.cleared++;
+      state.stats.wins++; if (first) state.campaign.cleared++;
       ui.chapter = currentCampaignChapter();
       const ingotGain = si.boss ? (first ? r.ingots : 2) : 1;
       state.ingots += ingotGain;
@@ -744,7 +767,7 @@ function fightHunt(idx) {
   startBattle(`🌲 Охота: ${loc.name}`, state.squad.map(buildAlly), [buildHuntWave(idx)], { mode: 'squad' }, res => {
     if (res.win) {
       const first = !state.hunt.cleared[loc.id];
-      state.hunt.cleared[loc.id] = true;
+      state.stats.wins++; state.hunt.cleared[loc.id] = true;
       const L = awardSingleHuntLoot(loc);
       return `<div class="result win"><b>🏆 Успешная охота: ${loc.name}!</b><br>` +
         `+${fmt(L.gold)} 🪙 · +${L.scrolls} 📜 · +${L.ore} ⛏️ · +${L.wood} 🌲 · +${L.xp} XP Лорду · +${L.cardXp} XP картам` +
@@ -827,7 +850,7 @@ function fightArena(i) {
     const before = leagueOf(state.trophies).name;
     let html;
     if (res.win) {
-      state.trophies += kind.win; state.tokens += kind.tokens; state.ingots += kind.ingots; state.arena.wins++;
+      state.stats.wins++; state.trophies += kind.win; state.tokens += kind.tokens; state.ingots += kind.ingots; state.arena.wins++;
       const cm = clanMult(), gold = Math.round((160 + kind.power * 150) * cm);
       state.gold += gold; giveSquadXp(Math.round(25 * cm)); addAccountXp(Math.round(25 * cm));
       const dr = rollConsumableDrops(0.8);
@@ -855,7 +878,7 @@ function fightRift(key) {
       const c = rndInt(lv.contracts[0], lv.contracts[1]);
       const wd = 35 * (ui.riftLevel[key] + 1);
       const cm = clanMult(), rg = Math.round(lv.gold * cm);
-      state.contracts[key] += c; state.gold += rg; state.ore += lv.ore; state.wood += wd; state.ingots += 1;
+      state.stats.wins++; state.contracts[key] += c; state.gold += rg; state.ore += lv.ore; state.wood += wd; state.ingots += 1;
       addAccountXp(Math.round(25 * cm)); giveSquadXp(Math.round(20 * cm));
       return `<div class="result win"><b>🏆 ${rift.title} зачищен!</b><br>+${c} ${ELEMENTS[key].emoji} контр. · +${lv.gold} 🪙 · +${lv.ore} ⛏️ · +${wd} 🌲 · +1 🟨</div>`;
     }
@@ -1282,14 +1305,18 @@ function renderCitadel() {
       </div>
     </div>`).join('');
 
+  const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
   return `
     <div class="panel citadel-head">
-      <div class="lord-banner">
-        <div class="lord-ava">${img('archers_t7_eternal_hunt_lord', 'ancient', 'archers')}</div>
+      <div class="lord-banner clickable" onclick="openProfileModal()" title="Открыть Профиль Лорда">
+        <div class="lord-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
         <div style="flex:1;min-width:0">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
-            <b>👑 ${currentUser || 'Эльфийский Лорд'}</b>
-            <div style="display:flex;align-items:center;gap:5px">
+            <div>
+              <b>👑 ${lordDisplayName()}</b>
+              <div class="muted" style="font-size:.66rem">${ttl.name} · <span style="color:#86efac">Профиль ›</span></div>
+            </div>
+            <div style="display:flex;align-items:center;gap:5px" onclick="event.stopPropagation()">
               <span class="b-lvl">Мощь: ${fmt(lordPower())}</span>
               <button class="hud-btn" onclick="logout()" title="Выйти из аккаунта">Выйти</button>
             </div>
@@ -1701,7 +1728,17 @@ function renderArmy() {
 }
 
 function renderHero() {
-  const subBar = `
+  const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
+  const profBar = `
+    <div class="panel" style="padding:8px 10px;display:flex;align-items:center;gap:9px;cursor:pointer" onclick="openProfileModal()">
+      <div class="lord-ava lframe-${fr.id}" style="width:40px;height:40px">${img(av.file, av.el, av.cls)}</div>
+      <div style="flex:1;min-width:0">
+        <b>👑 ${lordDisplayName()}</b>
+        <div class="muted" style="font-size:.68rem">${ttl.name} · Мощь Лорда: ${fmt(lordPower())}</div>
+      </div>
+      <span class="hud-btn">Профиль ›</span>
+    </div>`;
+  const subBar = profBar + `
     <div class="sub-tabs">
       <button class="sub-tab ${ui.heroSub === 'training' ? 'active' : ''}" onclick="setHeroSub('training')">⚡ Тренировка Лорда</button>
       <button class="sub-tab ${ui.heroSub === 'army' ? 'active' : ''}" onclick="setHeroSub('army')">🃏 Моя Армия (${state.squad.length}/${maxSquadSlots()})</button>
@@ -2042,6 +2079,101 @@ function render() {
     clans: renderClans
   };
   $('view').innerHTML = rich((views[ui.tab] || renderCitadel)());
+}
+
+/* ============ ПРОФИЛЬ И КАСТОМИЗАЦИЯ ЛОРДА ============ */
+function openProfileModal() {
+  $('profileModal').hidden = false;
+  renderProfileModal();
+}
+function closeProfileModal() {
+  $('profileModal').hidden = true;
+}
+function saveLordName() {
+  const inp = $('profNameInput');
+  const val = (inp ? inp.value : '').trim();
+  if (val.length < 3 || val.length > 20) return toast('Имя Лорда должно быть от 3 до 20 символов', 'prof_err');
+  state.profile.lord_name = val;
+  save(true);
+  render();
+  renderProfileModal();
+  toast(`👑 Имя обновлено: ${val}`, 'prof_name');
+}
+function setLordAvatar(id) {
+  state.profile.avatar_id = id;
+  save(true);
+  render();
+  renderProfileModal();
+}
+function setLordFrame(id) {
+  state.profile.frame_id = id;
+  save(true);
+  render();
+  renderProfileModal();
+}
+function setLordTitle(id) {
+  const t = LORD_TITLES.find(x => x.id === id);
+  if (!t || state.player.level < t.reqLvl) return;
+  state.profile.title_id = id;
+  save(true);
+  render();
+  renderProfileModal();
+}
+function totalCardStarsCount() {
+  return Object.values(state.cards).reduce((sum, c) => sum + (c.stars || 0) + Math.max(0, (c.rank || 1) - 1) * 5, 0);
+}
+function renderProfileModal() {
+  const pr = lordProfile(), av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
+  const avatarsHtml = LORD_AVATARS.map(a =>
+    `<button type="button" class="avatar-opt ${pr.avatar_id === a.id ? 'active' : ''}" title="${a.name}" onclick="setLordAvatar('${a.id}')">${img(a.file, a.el, a.cls)}</button>`
+  ).join('');
+  const framesHtml = LORD_FRAMES.map(f =>
+    `<button type="button" class="frame-opt ${pr.frame_id === f.id ? 'active' : ''}" style="border-color:${f.color}" onclick="setLordFrame('${f.id}')">${f.name}</button>`
+  ).join('');
+  const titlesHtml = LORD_TITLES.map(t => {
+    const ok = state.player.level >= t.reqLvl;
+    return `<button type="button" class="title-opt ${pr.title_id === t.id ? 'active' : ''}" ${ok ? '' : 'disabled'} onclick="setLordTitle('${t.id}')">
+      <b>${t.name}</b><br><small class="muted">${ok ? (pr.title_id === t.id ? '✓ Выбран' : 'Выбрать') : `🔒 С ${t.reqLvl} ур.`}</small>
+    </button>`;
+  }).join('');
+
+  $('profileBox').innerHTML = rich(`
+    <div class="modal-head"><b>👑 Профиль Лорда</b><button type="button" class="x-btn" onclick="closeProfileModal()">✕</button></div>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+      <div class="lord-ava lframe-${fr.id}" style="width:58px;height:58px">${img(av.file, av.el, av.cls)}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-weight:800;font-size:.98rem">👑 ${lordDisplayName()}</div>
+        <div class="muted">${ttl.name} · Уровень ${state.player.level}</div>
+      </div>
+    </div>
+
+    <div class="auth-field">
+      <label for="profNameInput">Имя Лорда (3–20 символов)</label>
+      <div class="row">
+        <input class="auth-input" id="profNameInput" maxlength="20" value="${lordDisplayName().replace(/"/g, '&quot;')}">
+        <button type="button" class="btn btn-sm" style="flex:0 0 auto" onclick="saveLordName()">Сохранить имя</button>
+      </div>
+    </div>
+
+    <div class="muted" style="margin:6px 0 4px;font-weight:700">Портрет Лорда</div>
+    <div class="avatar-grid">${avatarsHtml}</div>
+
+    <div class="muted" style="margin:6px 0 4px;font-weight:700">Рамка аватара</div>
+    <div class="frame-row">${framesHtml}</div>
+
+    <div class="muted" style="margin:6px 0 4px;font-weight:700">Титул</div>
+    <div class="title-list">${titlesHtml}</div>
+
+    <div class="muted" style="margin:6px 0 4px;font-weight:700">Сводная статистика</div>
+    <div class="prof-stats">
+      <span>👑 Уровень Лорда: <b>${state.player.level}</b></span>
+      <span>💪 Общая сила: <b>${fmt(lordPower() + squadPower())}</b></span>
+      <span>🗺️ Глава Похода: <b>${currentCampaignChapter() + 1} / 20</b></span>
+      <span>⭐ Звёзд карточек: <b>${totalCardStarsCount()}</b></span>
+      <span>⚔️ Побед в боях: <b>${state.stats.wins || 0}</b></span>
+      <span>🏆 Кубки Арены: <b>${state.trophies}</b></span>
+    </div>
+  `);
 }
 
 /* ============ ВХОД И РЕГИСТРАЦИЯ ============ */

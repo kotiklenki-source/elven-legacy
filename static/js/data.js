@@ -254,3 +254,28 @@ const ICONS = {
   ancient: '<circle cx="12" cy="12" r="4.8" fill="#facc15" stroke="#a16207" stroke-width="1.2"/><g stroke="#eab308" stroke-width="2" stroke-linecap="round"><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></g>',
   void: '<path d="M12 2l6 7-6 13L6 9z" fill="#a855f7" stroke="#581c87" stroke-width="1.2" stroke-linejoin="round"/><path d="M6 9h12M12 2 9.8 9 12 22l2.2-13z" fill="none" stroke="#e9d5ff" stroke-width=".9"/>'
 };
+
+/* Профиль Лорда: аватары (на базе существующих .webp), рамки и титулы */
+const LORD_AVATARS = [
+  { id: 'lord_gold',   name: 'Владыка Света',    file: 'archers_t7_eternal_hunt_lord', el: 'ancient',  cls: 'archers' },
+  { id: 'lord_frost',  name: 'Хладный Страж',    file: 'archers_t7_eternal_hunt_lord', el: 'frost',    cls: 'archers' },
+  { id: 'lord_void',   name: 'Тень Бездны',      file: 'archers_t7_eternal_hunt_lord', el: 'void',     cls: 'archers' },
+  { id: 'lord_fire',   name: 'Пламенный Лук',    file: 'archers_t7_eternal_hunt_lord', el: 'infernal', cls: 'archers' },
+  { id: 'sniper_star', name: 'Звёздная Дева',    file: 'archers_t6_starlight_sniper',  el: 'common',   cls: 'archers' },
+  { id: 'shadow_elf',  name: 'Ночной Клинок',    file: 'archers_t3_shadow_assassin',   el: 'void',     cls: 'archers' },
+  { id: 'world_ent',   name: 'Дух Миродрева',    file: 'ents_t7_worldtree_avatar',     el: 'common',   cls: 'ents' },
+  { id: 'oak_elder',   name: 'Древний Патриарх', file: 'ents_t5_ancient_oak',          el: 'ancient',  cls: 'ents' }
+];
+const LORD_FRAMES = [
+  { id: 'emerald', name: 'Изумруд',  color: '#10b981' },
+  { id: 'frost',   name: 'Лёд',      color: '#38bdf8' },
+  { id: 'fire',    name: 'Пламя',    color: '#f97316' },
+  { id: 'gold',    name: 'Золото',   color: '#facc15' },
+  { id: 'mythic',  name: 'Рубин',    color: '#fb7185' }
+];
+const LORD_TITLES = [
+  { id: 'scout',   name: 'Следопыт Пограничья', reqLvl: 1 },
+  { id: 'warden',  name: 'Страж Рощи',           reqLvl: 10 },
+  { id: 'ancient', name: 'Повелитель Древних',   reqLvl: 25 },
+  { id: 'supreme', name: 'Верховный Лорд',       reqLvl: 50 }
+];
