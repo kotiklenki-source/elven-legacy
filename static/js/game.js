@@ -8,6 +8,7 @@ let currentUser = null;
 let serverOffsetMs = 0;
 let saveDebounceTimer = null;
 let isSavingServer = false;
+let availableAssets = new Set();
 const serverNow = () => Date.now() + serverOffsetMs;
 function syncServerTime(ms) {
   if (typeof ms === 'number' && ms > 0) serverOffsetMs = ms - Date.now();
@@ -1160,6 +1161,12 @@ function rich(html) {
 }
 
 function imgFallback(imgEl) {
+  if (!imgEl.dataset.fb && imgEl.dataset.base && imgEl.src !== imgEl.dataset.base) {
+    imgEl.dataset.fb = '1';
+    if (imgEl.dataset.el && imgEl.dataset.el !== 'common') imgEl.classList.add('tint-' + imgEl.dataset.el);
+    imgEl.src = imgEl.dataset.base;
+    return;
+  }
   imgEl.onerror = null;
   const d = document.createElement('div');
   d.className = 'img-missing';
@@ -1167,8 +1174,13 @@ function imgFallback(imgEl) {
   imgEl.replaceWith(d);
 }
 function img(file, element, cls) {
-  const tint = element && element !== 'common' ? ` class="tint-${element}"` : '';
-  return `<img src="/static/assets/units/${file}.webp"${tint} data-cls="${cls}" alt="" loading="lazy" onerror="imgFallback(this)">`;
+  const el = element || 'common';
+  const suf = (ELEMENTS[el] && ELEMENTS[el].suffix) || '';
+  const stem = `${file}${suf}`;
+  if (el === 'common' || availableAssets.has(stem)) {
+    return `<img src="/static/assets/units/${stem}.webp" data-base="/static/assets/units/${file}.webp" data-el="${el}" data-cls="${cls}" alt="" loading="lazy" onerror="imgFallback(this)">`;
+  }
+  return `<img src="/static/assets/units/${file}.webp" class="tint-${el}" data-base="/static/assets/units/${file}.webp" data-el="${el}" data-cls="${cls}" alt="" loading="lazy" onerror="imgFallback(this)">`;
 }
 const starsHtml = n => `<span class="stars">${'★'.repeat(n)}<span class="off">${'★'.repeat(MAX_STARS - n)}</span></span>`;
 const bar = (v, max, cls) => `<div class="bar ${cls || ''}"><i style="width:${clamp(v / max * 100, 0, 100)}%"></i></div>`;
@@ -2163,6 +2175,13 @@ function logout(silent) {
 }
 
 async function bootGame() {
+  try {
+    const ar = await fetch('/api/assets');
+    if (ar.ok) {
+      const ad = await ar.json();
+      availableAssets = new Set(ad.units || []);
+    }
+  } catch (e) { }
   state = defaultState();
   if (!authToken) {
     render();
