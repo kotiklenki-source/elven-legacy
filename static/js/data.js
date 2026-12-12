@@ -8,11 +8,11 @@ const CAMPAIGN_ENERGY_COST = 10;
 const HUNT_ENERGY_COST = 10;
 
 const ELEMENTS = {
-  common:   { id: 'common',   name: 'Базовый',  emoji: '🌿', suffix: '',          color: '#10b981', mult: 1.0,  strongVs: null,       passive: 'Регенерация леса: +5% HP каждый ход',        fx: { regen: 0.05 } },
-  frost:    { id: 'frost',    name: 'Ледяной',  emoji: '❄️', suffix: '_frost',    color: '#38bdf8', mult: 1.25, strongVs: 'infernal', passive: 'Мороз: входящий урон −20%',                  fx: { dmgReduce: 0.2 } },
-  infernal: { id: 'infernal', name: 'Огненный', emoji: '🔥', suffix: '_infernal', color: '#f97316', mult: 1.3,  strongVs: 'frost',    passive: 'Пламя: +25% критического урона',             fx: { critDmg: 0.25 } },
-  ancient:  { id: 'ancient',  name: 'Древний',  emoji: '☀️', suffix: '_ancient',  color: '#eab308', mult: 1.35, strongVs: 'void',     passive: 'Свет: лечит раненого союзника при атаке',    fx: { allyHeal: 0.3 } },
-  void:     { id: 'void',     name: 'Теневой',  emoji: '🔮', suffix: '_void',     color: '#a855f7', mult: 1.45, strongVs: 'ancient',  passive: 'Бездна: вампиризм 25% от нанесённого урона', fx: { lifesteal: 0.25 } }
+  common:   { id: 'common',   name: 'Базовый',  emoji: '🌿', color: '#10b981', mult: 1.0,  strongVs: null,       passive: 'Регенерация леса: +5% HP каждый ход',        fx: { regen: 0.05 } },
+  frost:    { id: 'frost',    name: 'Ледяной',  emoji: '❄️', color: '#38bdf8', mult: 1.25, strongVs: 'infernal', passive: 'Мороз: входящий урон −20%',                  fx: { dmgReduce: 0.2 } },
+  infernal: { id: 'infernal', name: 'Огненный', emoji: '🔥', color: '#f97316', mult: 1.3,  strongVs: 'frost',    passive: 'Пламя: +25% критического урона',             fx: { critDmg: 0.25 } },
+  ancient:  { id: 'ancient',  name: 'Древний',  emoji: '☀️', color: '#eab308', mult: 1.35, strongVs: 'void',     passive: 'Свет: лечит раненого союзника при атаке',    fx: { allyHeal: 0.3 } },
+  void:     { id: 'void',     name: 'Теневой',  emoji: '🔮', color: '#a855f7', mult: 1.45, strongVs: 'ancient',  passive: 'Бездна: вампиризм 25% от нанесённого урона', fx: { lifesteal: 0.25 } }
 };
 const ELEMENT_ORDER = ['common', 'frost', 'infernal', 'ancient', 'void'];
 const AWAKEN_ORDER = ['frost', 'infernal', 'ancient', 'void'];
