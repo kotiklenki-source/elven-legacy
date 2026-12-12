@@ -298,3 +298,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .title-opt.active { border-color: var(--common); background: rgba(16,185,129,.15); }
 .title-opt:disabled { opacity: .45; cursor: not-allowed; }
 .prof-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #0a0e16; border: 1px solid var(--border); border-radius: 10px; padding: 9px; font-size: .75rem; }
+
+/* ===== 10 слотов отряда (2 ряда по 5) и перестановка ===== */
+.row-label { font-size: .68rem; font-weight: 700; color: var(--muted); margin: 4px 0; display: flex; justify-content: space-between; align-items: center; }
+.slot.swap-selected { border-color: #fde047 !important; box-shadow: 0 0 12px rgba(250,204,21,.75); transform: scale(1.04); }
+.slot-rm { position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; border: none; background: rgba(127,29,29,.9); color: #fecaca; font-size: .58rem; font-weight: 800; line-height: 16px; text-align: center; cursor: pointer; z-index: 2; padding: 0; }

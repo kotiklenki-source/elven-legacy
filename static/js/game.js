@@ -37,6 +37,7 @@ const ui = {
   cityFilter: 'all',
   armyFilter: 'all',
   cardId: null,
+  swapSlot: null,
   trainMult: 1,
   huntLootHtml: '',
   riftLevel: { frost: 0, infernal: 0, ancient: 0, void: 0 }
@@ -107,8 +108,8 @@ function normalizeSaveObj(p) {
     });
     if (!s.cards.arc_t1) s.cards.arc_t1 = newCard();
     if (!s.cards.ent_t1) s.cards.ent_t1 = newCard();
-    s.squad = (p.squad || []).filter(id => s.cards[id]).slice(0, maxSquadSlots(s.player.level));
-    if (!s.squad.length) s.squad = ['ent_t1', 'arc_t1'];
+    s.squad = (p.squad || []).slice(0, maxSquadSlots(s.player.level)).map(id => (id && s.cards[id]) ? id : null);
+    if (!s.squad.some(Boolean)) s.squad = ['ent_t1', 'arc_t1'];
     return s;
   } catch (e) {
     return defaultState();
@@ -262,7 +263,9 @@ const lvlGoldCost = lvl => Math.round(30 * lvl * 1.3);
 const polishCost = p => 3 + p * 2;
 const upgradeCost = lvl => lvl * 350;
 const upgradeWood = lvl => lvl * 80;
-const maxSquadSlots = (lvl = state.player.level) => lvl >= 6 ? 5 : (lvl >= 3 ? 4 : 3);
+const maxSquadSlots = (lvl = state.player.level) => SQUAD_SLOT_REQS.filter(r => lvl >= r).length;
+const activeSquadIds = () => state.squad.filter(Boolean);
+const buildActiveSquad = () => state.squad.map((id, idx) => id ? buildAlly(id, idx) : null).filter(Boolean);
 const cardRarity = c => CARD_RARITIES[clamp((c && c.rank) || 1, 1, MAX_RANK)];
 const rankLevelCap = rank => (CARD_RARITIES[clamp(rank || 1, 1, MAX_RANK)]).maxLvl;
 const accountCardCap = (lvl = state.player.level) => Math.min(MAX_LEVEL, lvl * 10);
@@ -389,7 +392,7 @@ function buildLord() {
   return makeFighter(pseudoUnit, av.el, hp, atk, armor, crit, fx, 'lord');
 }
 
-function buildAlly(unitId) {
+function buildAlly(unitId, slotIdx) {
   const unit = UNIT(unitId), c = state.cards[unitId], tr = state.training, rar = cardRarity(c);
   const base = (1 + 0.08 * (c.level - 1)) * rar.mult * (1 + 0.05 * (c.stars || 0)) * ELEMENTS[c.element].mult;
   const fx = cardFx(unit, c);
@@ -403,6 +406,7 @@ function buildAlly(unitId) {
     fx, unitId
   );
   f.rarityRank = rar.rank;
+  f.row = (typeof slotIdx === 'number' && slotIdx >= 5) ? 'back' : 'front';
   return f;
 }
 
@@ -423,7 +427,7 @@ function makeEnemy(unit, element, scale, mods) {
 }
 
 const power = f => Math.round(f.maxHp * 0.25 + f.atk * 3 + f.armor * 2 + Math.min(1.5, f.crit) * 40);
-const squadPower = () => state.squad.reduce((s, id) => s + power(buildAlly(id)), 0);
+const squadPower = () => activeSquadIds().reduce((s, id) => s + power(buildAlly(id)), 0);
 const lordPower = () => power(buildLord());
 
 function formatCritStat(critVal, critDmg) {
@@ -504,7 +508,8 @@ function* roundGen(B) {
           if (!B.focus || B.focus.hp <= 0) B.focus = foes[0];
           t = B.focus;
         } else {
-          t = weightedPick(foes);
+          const front = foes.filter(x => x.row === 'front');
+          t = weightedPick(front.length ? front : foes);
         }
         yield { text: strike(f, t, B, k === 1) };
       }
@@ -551,7 +556,7 @@ function addCardXp(id, n) {
 }
 function giveSquadXp(n) {
   let ups = 0;
-  state.squad.forEach(id => { ups += addCardXp(id, n); });
+  activeSquadIds().forEach(id => { ups += addCardXp(id, n); });
   return ups;
 }
 
@@ -761,10 +766,10 @@ function awardSingleHuntLoot(loc) {
 function fightHunt(idx) {
   const loc = HUNT_LOCATIONS[idx];
   if (state.player.level < loc.reqLvl) return toast(`🔒 Локация откроется на ${loc.reqLvl} ур. аккаунта!`, 'lock_hunt');
-  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  if (!activeSquadIds().length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
   if (!spendEnergy(HUNT_ENERGY_COST)) return;
   renderHUD();
-  startBattle(`🌲 Охота: ${loc.name}`, state.squad.map(buildAlly), [buildHuntWave(idx)], { mode: 'squad' }, res => {
+  startBattle(`🌲 Охота: ${loc.name}`, buildActiveSquad(), [buildHuntWave(idx)], { mode: 'squad' }, res => {
     if (res.win) {
       const first = !state.hunt.cleared[loc.id];
       state.stats.wins++; state.hunt.cleared[loc.id] = true;
@@ -784,7 +789,7 @@ function fightHunt(idx) {
 function blitzHunt(idx, times) {
   const loc = HUNT_LOCATIONS[idx];
   if (!state.hunt.cleared[loc.id]) return;
-  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  if (!activeSquadIds().length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
   const cost = HUNT_ENERGY_COST * times;
   if (!spendEnergy(cost)) return;
 
@@ -816,7 +821,7 @@ function blitzHunt(idx, times) {
 
 /* ============ АРЕНА И РАЗЛОМЫ (5 НА 5) ============ */
 function genEnemySquad(target, elPicker) {
-  const tiers = state.squad.map(id => UNIT(id).tier);
+  const tiers = activeSquadIds().map(id => UNIT(id).tier);
   const avg = tiers.length ? Math.round(tiers.reduce((a, b) => a + b, 0) / tiers.length) : 1;
   const list = [];
   for (let i = 0; i < 5; i++) {
@@ -844,9 +849,9 @@ function genOpponents() {
 }
 
 function fightArena(i) {
-  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  if (!activeSquadIds().length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
   const opp = state.arena.opponents[i], kind = ARENA_KINDS[opp.kind];
-  startBattle(`⚔️ Арена: ${opp.name} (${kind.label})`, state.squad.map(buildAlly), [buildEnemySquad(opp.units)], { mode: 'squad' }, res => {
+  startBattle(`⚔️ Арена: ${opp.name} (${kind.label})`, buildActiveSquad(), [buildEnemySquad(opp.units)], { mode: 'squad' }, res => {
     const before = leagueOf(state.trophies).name;
     let html;
     if (res.win) {
@@ -867,13 +872,13 @@ function fightArena(i) {
 }
 
 function fightRift(key) {
-  if (!state.squad.length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  if (!activeSquadIds().length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
   if (state.keys < 1) return toast('Нет Ключей Разлома! Их дают уровень Лорда и обмен.', 'no_keys');
   const lv = RIFT_LEVELS[ui.riftLevel[key]], rift = RIFTS.find(r => r.key === key);
   state.keys--;
   const target = Math.max(300, squadPower()) * lv.power;
   renderHUD();
-  startBattle(`🌀 ${rift.title} — ${lv.name}`, state.squad.map(buildAlly), [buildEnemySquad(genEnemySquad(target, () => key))], { mode: 'squad', enemyNoCounter: true }, res => {
+  startBattle(`🌀 ${rift.title} — ${lv.name}`, buildActiveSquad(), [buildEnemySquad(genEnemySquad(target, () => key))], { mode: 'squad', enemyNoCounter: true }, res => {
     if (res.win) {
       const c = rndInt(lv.contracts[0], lv.contracts[1]);
       const wd = 35 * (ui.riftLevel[key] + 1);
@@ -1031,9 +1036,45 @@ function awaken(id, el) {
 
 function toggleSquad(id) {
   const i = state.squad.indexOf(id);
-  if (i >= 0) state.squad.splice(i, 1);
-  else if (state.squad.length >= maxSquadSlots()) return toast(`Максимум слотов на ${state.player.level} ур.: ${maxSquadSlots()}`, 'sq_cap');
-  else state.squad.push(id);
+  if (i >= 0) {
+    state.squad[i] = null;
+    if (ui.swapSlot === i) ui.swapSlot = null;
+  } else {
+    const maxSl = maxSquadSlots();
+    let emptyIdx = -1;
+    for (let k = 0; k < maxSl; k++) {
+      if (!state.squad[k]) { emptyIdx = k; break; }
+    }
+    if (emptyIdx < 0) return toast(`Все открытые слоты (${maxSl}) заняты!`, 'sq_cap');
+    state.squad[emptyIdx] = id;
+  }
+  save(); render();
+}
+function clickSquadSlot(idx) {
+  if (idx >= maxSquadSlots()) return;
+  if (ui.swapSlot === null) {
+    if (!state.squad[idx]) return;
+    ui.swapSlot = idx;
+    render();
+    return;
+  }
+  if (ui.swapSlot === idx) {
+    ui.swapSlot = null;
+    render();
+    return;
+  }
+  const tmp = state.squad[ui.swapSlot] || null;
+  state.squad[ui.swapSlot] = state.squad[idx] || null;
+  state.squad[idx] = tmp;
+  ui.swapSlot = null;
+  save();
+  render();
+  toast('🔄 Позиция в отряде обновлена', 'sq_swap', 1);
+}
+function removeFromSquadIdx(e, idx) {
+  e.stopPropagation();
+  state.squad[idx] = null;
+  if (ui.swapSlot === idx) ui.swapSlot = null;
   save(); render();
 }
 
@@ -1236,8 +1277,9 @@ function renderHUD() {
 }
 
 function squadStrip() {
-  if (!state.squad.length) return '<span class="muted">Отряд пуст — выбери карты во вкладке «Армия»</span>';
-  return state.squad.map(id => {
+  const ids = activeSquadIds();
+  if (!ids.length) return '<span class="muted">Отряд пуст — выбери карты во вкладке «Армия»</span>';
+  return ids.map(id => {
     const c = state.cards[id], u = UNIT(id), rar = cardRarity(c);
     return `<div class="mini rar-${rar.rank}" title="${u.name} (${rar.name})">${img(u.file, c.element, u.cls)}</div>`;
   }).join('');
@@ -1329,7 +1371,7 @@ function renderCitadel() {
           </div>
         </div>
       </div>
-      <div class="muted">Отряд (${state.squad.length}/${maxSquadSlots()}, мощь <b style="color:#fff">${fmt(squadPower())}</b>) · Тиры: <b style="color:#86efac">T1–T${maxTier}</b>${state.clan ? ` · 🛡️ Клан: <b style="color:#fde047">+${clanBonusPct()}% XP/🪙</b>` : ''}</div>
+      <div class="muted">Отряд (${activeSquadIds().length}/${maxSquadSlots()}, мощь <b style="color:#fff">${fmt(squadPower())}</b>) · Тиры: <b style="color:#86efac">T1–T${maxTier}</b>${state.clan ? ` · 🛡️ Клан: <b style="color:#fde047">+${clanBonusPct()}% XP/🪙</b>` : ''}</div>
       <div class="squad-strip">${squadStrip()}</div>
     </div>
     <div class="menu-list">${listHtml}</div>`;
@@ -1687,20 +1729,33 @@ function renderCardScreen(id) {
 function renderArmy() {
   if (ui.cardId) return renderCardScreen(ui.cardId);
 
-  let slots = '';
   const maxSl = maxSquadSlots();
-  for (let i = 0; i < 5; i++) {
-    if (i >= maxSl) {
-      const req = i === 3 ? 3 : 6;
-      slots += `<div class="slot locked-slot" onclick="toast('Откроется на ${req} ур. аккаунта', 'sl_lock')">🔒<small>Откр. ${req} ур.</small></div>`;
-    } else {
-      const id = state.squad[i];
-      if (id) {
-        const c = state.cards[id], u = UNIT(id), rar = cardRarity(c);
-        slots += `<div class="slot rar-${rar.rank}" title="${u.name} (${rar.name} ${c.stars}★)" onclick="toggleSquad('${id}')">${img(u.file, c.element, u.cls)}<span class="rar-slot-tag rar-b-${rar.rank}">${rar.short}</span><span class="badge b-br">${c.level}</span></div>`;
-      } else slots += '<div class="slot">+</div>';
+  const renderRowSlots = (start, end) => {
+    let html = '';
+    for (let i = start; i < end; i++) {
+      if (i >= maxSl) {
+        const req = SQUAD_SLOT_REQS[i];
+        html += `<div class="slot locked-slot" onclick="toast('Слот ${i + 1} откроется на ${req} ур. Лорда', 'sl_lock_${i}')">🔒<small>Ур. ${req}</small></div>`;
+      } else {
+        const id = state.squad[i];
+        const sel = ui.swapSlot === i ? 'swap-selected' : '';
+        if (id && state.cards[id]) {
+          const c = state.cards[id], u = UNIT(id), rar = cardRarity(c);
+          html += `<div class="slot rar-${rar.rank} ${sel}" title="${u.name} (${rar.name} ${c.stars}★)" onclick="clickSquadSlot(${i})">
+            ${img(u.file, c.element, u.cls)}
+            <span class="rar-slot-tag rar-b-${rar.rank}">${rar.short}</span>
+            <button type="button" class="slot-rm" title="Убрать из отряда" onclick="removeFromSquadIdx(event, ${i})">✕</button>
+            <span class="badge b-br">${c.level}</span>
+          </div>`;
+        } else {
+          html += `<div class="slot ${sel}" onclick="clickSquadSlot(${i})">${ui.swapSlot !== null ? '⇄' : '+'}</div>`;
+        }
+      }
     }
-  }
+    return html;
+  };
+  const frontSlots = renderRowSlots(0, 5);
+  const backSlots = renderRowSlots(5, 10);
   const f = ui.armyFilter;
   const chips = [['all', 'Все'], ['archers', '🏹 Лучники'], ['ents', '🌳 Энты']].map(([k, l]) =>
     `<button class="chip ${f === k ? 'active' : ''}" onclick="ui.armyFilter='${k}';render()">${l}</button>`
@@ -1723,7 +1778,13 @@ function renderArmy() {
 
   return `<h2 class="sec">🃏 Моя Армия <span class="muted">Сила: ${fmt(squadPower())}</span></h2>
     <div class="local-res-bar">${pill('📜', state.scrolls, 'Свитки опыта')}${pill('⛏️', state.ore, 'Руда ламинирования')}${pill('❄️', state.contracts.frost, 'Лёд', '', 'var(--frost)')}${pill('🔥', state.contracts.infernal, 'Пламя', '', 'var(--infernal)')}${pill('☀️', state.contracts.ancient, 'Свет', '', 'var(--ancient)')}${pill('🔮', state.contracts.void, 'Тень', '', 'var(--void)')}</div>
-    <div class="panel"><div class="muted" style="margin-bottom:6px">Отряд (${state.squad.length}/${maxSl} слотов, нажми на слот чтобы убрать, на карточку — для прокачки)</div><div class="squad-slots">${slots}</div></div>
+    <div class="panel">
+      <div class="muted" style="margin-bottom:6px">${ui.swapSlot !== null ? '<b style="color:#fde047">Выбран слот ' + (ui.swapSlot + 1) + ' — нажми на другой открытый слот для перестановки</b>' : `Отряд (${activeSquadIds().length}/${maxSl} слотов из 10) · нажми на слот для перестановки`}</div>
+      <div class="row-label"><span>🛡️ Передний ряд (1–5)</span><span>принимает удар первым</span></div>
+      <div class="squad-slots">${frontSlots}</div>
+      <div class="row-label"><span>🏹 Задний ряд (6–10)</span><span>защищён, пока жив передний</span></div>
+      <div class="squad-slots" style="margin-bottom:0">${backSlots}</div>
+    </div>
     <div class="chips">${chips}</div><div class="units-grid">${grid}</div>`;
 }
 
@@ -1741,7 +1802,7 @@ function renderHero() {
   const subBar = profBar + `
     <div class="sub-tabs">
       <button class="sub-tab ${ui.heroSub === 'training' ? 'active' : ''}" onclick="setHeroSub('training')">⚡ Тренировка Лорда</button>
-      <button class="sub-tab ${ui.heroSub === 'army' ? 'active' : ''}" onclick="setHeroSub('army')">🃏 Моя Армия (${state.squad.length}/${maxSquadSlots()})</button>
+      <button class="sub-tab ${ui.heroSub === 'army' ? 'active' : ''}" onclick="setHeroSub('army')">🃏 Моя Армия (${activeSquadIds().length}/${maxSquadSlots()})</button>
     </div>`;
   return subBar + (ui.heroSub === 'training' ? renderTraining() : renderArmy());
 }

@@ -75,6 +75,7 @@ const MAX_POLISH = 15;
 const MAX_CRIT_TRAINING = 150;
 const ARENA_UNLOCK_LVL = 10;
 const RIFTS_UNLOCK_LVL = 8;
+const SQUAD_SLOT_REQS = [1, 1, 1, 10, 20, 35, 50, 70, 85, 100];
 
 const LEAGUES = [
   { name: 'Бронза',  emoji: '🥉', min: 0,    color: '#cd7f32' },
