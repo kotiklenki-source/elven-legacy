@@ -62,16 +62,19 @@ const TALENTS = {
 
 const MAX_LEVEL = 300;
 const CARD_RARITIES = {
-  1: { rank: 1, id: 'common',    dot: '🟢', name: 'Обычная',     short: 'Обычн.',  color: '#22c55e', mult: 1.00, bonusPct: 0,   maxLvl: 50,  nextDupes: 3,  nextGoldBase: 400 },
-  2: { rank: 2, id: 'rare',      dot: '🔵', name: 'Редкая',      short: 'Редк.',   color: '#38bdf8', mult: 1.25, bonusPct: 25,  maxLvl: 100, nextDupes: 5,  nextGoldBase: 1000 },
-  3: { rank: 3, id: 'epic',      dot: '🟣', name: 'Эпическая',   short: 'Эпич.',   color: '#c084fc', mult: 1.60, bonusPct: 60,  maxLvl: 150, nextDupes: 10, nextGoldBase: 2400 },
-  4: { rank: 4, id: 'legendary', dot: '🟡', name: 'Легендарная', short: 'Легенд.', color: '#facc15', mult: 2.10, bonusPct: 110, maxLvl: 200, nextDupes: 20, nextGoldBase: 5500 },
-  5: { rank: 5, id: 'mythic',    dot: '🔴', name: 'Мифическая',  short: 'Миф.',    color: '#fb7185', mult: 2.80, bonusPct: 180, maxLvl: 300, nextDupes: 0,  nextGoldBase: 0 }
+  1: { rank: 1, id: 'common',    dot: '🟢', name: 'Обычная',     short: 'Обычн.',  color: '#22c55e', mult: 1.00, bonusPct: 0,   maxLvl: 50,  starCosts: [2, 3, 4, 5, 6],      breakIngots: 5,   breakGold: 2500 },
+  2: { rank: 2, id: 'uncommon',  dot: '💚', name: 'Необычная',   short: 'Необыч.', color: '#10b981', mult: 1.18, bonusPct: 18,  maxLvl: 100, starCosts: [3, 5, 7, 9, 11],     breakIngots: 15,  breakGold: 8000 },
+  3: { rank: 3, id: 'rare',      dot: '🔵', name: 'Редкая',      short: 'Редк.',   color: '#38bdf8', mult: 1.40, bonusPct: 40,  maxLvl: 150, starCosts: [5, 8, 11, 14, 17],   breakIngots: 40,  breakGold: 25000 },
+  4: { rank: 4, id: 'epic',      dot: '🟣', name: 'Эпическая',   short: 'Эпич.',   color: '#c084fc', mult: 1.75, bonusPct: 75,  maxLvl: 200, starCosts: [8, 12, 16, 20, 24],  breakIngots: 100, breakGold: 75000 },
+  5: { rank: 5, id: 'legendary', dot: '🟡', name: 'Легендарная', short: 'Легенд.', color: '#facc15', mult: 2.25, bonusPct: 125, maxLvl: 250, starCosts: [12, 18, 24, 30, 36], breakIngots: 250, breakGold: 200000 },
+  6: { rank: 6, id: 'mythic',    dot: '🔴', name: 'Мифическая',  short: 'Миф.',    color: '#fb7185', mult: 3.00, bonusPct: 200, maxLvl: 300, starCosts: [15, 22, 30, 38, 45], breakIngots: 0,   breakGold: 0 }
 };
-const STAR_LEVEL_CAPS = { 1: 50, 2: 100, 3: 150, 4: 200, 5: 300 };
+const MAX_RANK = 6;
 const MAX_STARS = 5;
 const MAX_POLISH = 15;
 const MAX_CRIT_TRAINING = 150;
+const ARENA_UNLOCK_LVL = 10;
+const RIFTS_UNLOCK_LVL = 8;
 
 const LEAGUES = [
   { name: 'Бронза',  emoji: '🥉', min: 0,    color: '#cd7f32' },
@@ -104,13 +107,13 @@ const CAMPAIGN_CHAPTER_DEFS = [
   { name: 'Сердце Мирового Древа', el: 'void',   m1: 'Пожиратель Корней',    m2: 'Вестник Конца Времён',  boss: 'Архилич Бездны',           arts: ['ents_t6_grove_keeper', 'ents_t7_worldtree_avatar', 'ents_t7_worldtree_avatar'] }
 ];
 
-const STAGES_PER_CHAPTER = 3;
+const STAGES_PER_CHAPTER = 10;
 const CAMPAIGN_CHAPTERS = CAMPAIGN_CHAPTER_DEFS.map((d, ch) => {
-  /* Плавная кривая роста статов врагов с 1 по 20 главу */
+  /* Плавная кривая роста статов врагов с 1 по 20 главу (10 этапов в главе) */
   const mult = Math.pow(1.22, ch);
-  const baseHp = Math.round((270 + ch * 110) * mult);
-  const baseAtk = Math.round((32 + ch * 12) * Math.pow(1.19, ch));
-  const baseArm = Math.round(10 + ch * 8.5);
+  const baseHp = Math.round((250 + ch * 105) * mult);
+  const baseAtk = Math.round((30 + ch * 11) * Math.pow(1.19, ch));
+  const baseArm = Math.round(9 + ch * 8.5);
   const mkFoe = (name, art, hpM, atkM, armAdd, boss) => ({
     name,
     file: art,
@@ -122,16 +125,24 @@ const CAMPAIGN_CHAPTERS = CAMPAIGN_CHAPTER_DEFS.map((d, ch) => {
     boss: !!boss
   });
   const unlockUnit = UNITS.find(u => u.reqChapter === ch + 1) || null;
+  const foes = [];
+  for (let s = 0; s < STAGES_PER_CHAPTER; s++) {
+    const isBoss = s === STAGES_PER_CHAPTER - 1;
+    const stepScale = 1 + s * 0.065;
+    const art = d.arts[s < 4 ? 0 : (s < 8 ? 1 : 2)];
+    const fName = isBoss ? d.boss : `${s < 5 ? d.m1 : d.m2} (${s + 1})`;
+    foes.push(mkFoe(fName, art, stepScale * (isBoss ? 1.55 : 1), stepScale * (isBoss ? 1.25 : 1), s + (isBoss ? 8 : 0), isBoss));
+  }
+  const chestType = ch < 6
+    ? { name: 'Походный ящик', icon: '🧰', color: '#22c55e' }
+    : (ch < 14 ? { name: 'Королевский ящик', icon: '👑', color: '#38bdf8' } : { name: 'Древний ящик', icon: '🏺', color: '#facc15' });
   return {
     num: ch + 1,
     name: d.name,
-    ingots: 2 + Math.floor(ch / 3),
+    ingots: 3 + Math.floor(ch / 2),
+    chestType,
     unlockUnitId: unlockUnit ? unlockUnit.id : null,
-    foes: [
-      mkFoe(d.m1,   d.arts[0], 1.00, 1.00, 0,  false),
-      mkFoe(d.m2,   d.arts[1], 1.24, 1.15, 4,  false),
-      mkFoe(d.boss, d.arts[2], 1.65, 1.34, 10, true)
-    ]
+    foes
   };
 });
 const TOTAL_STAGES = CAMPAIGN_CHAPTERS.length * STAGES_PER_CHAPTER;
@@ -172,11 +183,11 @@ const NAV = [
 ];
 
 const TRAINING_STATS = [
-  { key: 'stamina', icon: '⚡', name: 'Выносливость (Энергия)', cap: Infinity, baseGold: 100, stepGold: 40, desc: '+10 к макс. энергии, ускоряет регенерацию и сразу даёт +10 ⚡ (на 5-м ур. за 🟨 — ×2 прирост: +20 ⚡)' },
-  { key: 'hp',      icon: '❤️', name: 'Здоровье Лорда',        cap: Infinity, baseGold: 90,  stepGold: 35, desc: '+65 HP Лорду и +20 HP отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
-  { key: 'atk',     icon: '⚔️', name: 'Атака Лорда',           cap: Infinity, baseGold: 95,  stepGold: 38, desc: '+12 Атаки Лорду и +4 Атаки отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
-  { key: 'armor',   icon: '🛡️', name: 'Защита Лорда',          cap: Infinity, baseGold: 85,  stepGold: 32, desc: '+5 Защиты Лорду и +2 Брони отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
-  { key: 'crit',    icon: '💎', name: 'Дар Древних (Крит армии)', cap: MAX_CRIT_TRAINING, baseGold: 140, stepGold: 50, desc: '+0.5% Шанса крита и +2% Крит. урона всей армии (на 5-м ур. ×2 крит. урон; крит >100% → 💥 Сверхкрит)' }
+  { key: 'stamina', icon: '⚡', name: 'Выносливость (Энергия)', cap: Infinity, baseGold: 130, stepGold: 52, desc: '+10 к макс. энергии, ускоряет регенерацию и сразу даёт +10 ⚡ (на 5-м ур. за 🟨 — ×2 прирост: +20 ⚡)' },
+  { key: 'hp',      icon: '❤️', name: 'Здоровье Лорда',        cap: Infinity, baseGold: 118, stepGold: 46, desc: '+65 HP Лорду и +20 HP отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
+  { key: 'atk',     icon: '⚔️', name: 'Атака Лорда',           cap: Infinity, baseGold: 124, stepGold: 50, desc: '+12 Атаки Лорду и +4 Атаки отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
+  { key: 'armor',   icon: '🛡️', name: 'Защита Лорда',          cap: Infinity, baseGold: 110, stepGold: 42, desc: '+5 Защиты Лорду и +2 Брони отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
+  { key: 'crit',    icon: '💎', name: 'Дар Древних (Крит армии)', cap: MAX_CRIT_TRAINING, baseGold: 182, stepGold: 65, desc: '+0.5% Шанса крита и +2% Крит. урона всей армии (на 5-м ур. ×2 крит. урон; крит >100% → 💥 Сверхкрит)' }
 ];
 
 /* Кланы */
@@ -205,6 +216,7 @@ const POTIONS = {
 const ICON_NAMES = {
   energy: 'Энергия (+1 каждые 15 сек.)',
   gold: 'Золото',
+  gem: 'Самоцветы',
   ingot: 'Золотые слитки (премиум-валюта)',
   wood: 'Древесина',
   scroll: 'Свитки опыта',
@@ -225,6 +237,7 @@ const ICON_NAMES = {
 const ICONS = {
   energy: '<path d="M13.5 2 5 13.5h6L9.5 22 19 10.2h-6z" fill="#38bdf8" stroke="#0284c7" stroke-width="1.2" stroke-linejoin="round"/>',
   ingot: '<path d="M4 16.5 7 9h10l3 7.5z" fill="#fbbf24" stroke="#b45309" stroke-width="1.3" stroke-linejoin="round"/><path d="M7 9l2-3h6l2 3z" fill="#fde68a" stroke="#b45309" stroke-width="1.1" stroke-linejoin="round"/><path d="M6.5 13.5h11" stroke="#fef3c7" stroke-width="1.1" stroke-linecap="round"/>',
+  gem: '<path d="M7 3h10l5 6-10 13L2 9z" fill="#38bdf8" stroke="#0369a1" stroke-width="1.3" stroke-linejoin="round"/><path d="M2 9h20M7 3l2 6 3 13 3-13 2-6" fill="none" stroke="#bae6fd" stroke-width="1"/>',
   gold: '<circle cx="12" cy="12" r="10" fill="#f59e0b" stroke="#b45309" stroke-width="1.5"/><circle cx="12" cy="12" r="6.8" fill="none" stroke="#fde68a" stroke-width="1.4"/><path d="M12 7.6v8.8M9.6 10c0-1 1-1.6 2.4-1.6s2.4.6 2.4 1.6-1 1.4-2.4 1.9-2.4.8-2.4 1.9 1 1.6 2.4 1.6 2.4-.6 2.4-1.6" fill="none" stroke="#92400e" stroke-width="1.3" stroke-linecap="round"/>',
   wood: '<rect x="10.4" y="17.5" width="3.2" height="4.5" rx=".6" fill="#92400e"/><path d="M12 2 17 9h-2.6L19 15.8H5L9.6 9H7z" fill="#22c55e" stroke="#14532d" stroke-width="1.1" stroke-linejoin="round"/><path d="M12 2l5 7h-2.6L19 15.8h-7z" fill="#15803d" opacity=".55"/>',
   scroll: '<rect x="5" y="3" width="14" height="18" rx="2" fill="#fef3c7" stroke="#b45309" stroke-width="1.4"/><path d="M8 8h8M8 12h8M8 16h5" stroke="#b45309" stroke-width="1.4" stroke-linecap="round"/><circle cx="5" cy="3.8" r="2" fill="#d97706"/><circle cx="19" cy="20.2" r="2" fill="#d97706"/>',

@@ -242,3 +242,23 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rar-b-4 { color: #fde047; background: rgba(66,32,6,.85); }
 .rar-b-5 { color: #fda4af; background: rgba(76,5,25,.88); }
 .slot .rar-slot-tag { position: absolute; top: 2px; left: 2px; font-size: .53rem; font-weight: 800; padding: 1px 4px; border-radius: 4px; background: rgba(5,8,14,.84); line-height: 1.15; }
+
+/* ===== 6-й ранг (Необычная = 2, Редкая = 3, Эпическая = 4, Легендарная = 5, Мифическая = 6) и Ящик Главы ===== */
+.rar-2 { border-color: #10b981 !important; box-shadow: 0 0 10px rgba(16,185,129,.35); background: linear-gradient(180deg, rgba(6,95,70,.22), var(--panel) 55%); }
+.rar-3 { border-color: #38bdf8 !important; box-shadow: 0 0 12px rgba(56,189,248,.40); background: linear-gradient(180deg, rgba(14,116,144,.20), var(--panel) 56%); }
+.rar-4 { border-color: #a855f7 !important; box-shadow: 0 0 14px rgba(168,85,247,.46); background: linear-gradient(180deg, rgba(107,33,168,.26), var(--panel) 60%); }
+.rar-5 { border-color: #facc15 !important; box-shadow: 0 0 16px rgba(250,204,21,.52), inset 0 0 10px rgba(250,204,21,.12); background: linear-gradient(180deg, rgba(161,98,7,.26), var(--panel) 60%); }
+.rar-6 { border-color: #f43f5e !important; background: linear-gradient(180deg, rgba(159,18,57,.32), var(--panel) 62%); animation: mythicPulse 2.1s infinite ease-in-out; }
+.u-card.insquad.rar-6, .slot.rar-6, .mini.rar-6, .card-hero .u-art.rar-6 { border-width: 2.5px; border-style: solid; }
+.rar-b-2 { color: #34d399; background: rgba(6,78,59,.82); }
+.rar-b-3 { color: #7dd3fc; background: rgba(12,74,110,.82); }
+.rar-b-4 { color: #d8b4fe; background: rgba(46,16,101,.82); }
+.rar-b-5 { color: #fde047; background: rgba(66,32,6,.85); }
+.rar-b-6 { color: #fda4af; background: rgba(76,5,25,.88); }
+
+.local-res-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; padding: 7px 8px; background: #0c1018; border: 1px solid var(--border); border-radius: 10px; }
+.chest-modal { position: fixed; inset: 0; background: rgba(3,5,10,.84); z-index: 250; display: flex; align-items: center; justify-content: center; padding: 14px; backdrop-filter: blur(6px); }
+.chest-modal[hidden] { display: none; }
+.chest-box { width: 100%; max-width: 390px; background: linear-gradient(180deg, #171f30, #101521); border: 2px solid var(--gold); border-radius: 18px; padding: 18px 14px; text-align: center; box-shadow: 0 0 36px rgba(251,191,36,.3); }
+.chest-ico { font-size: 3.4rem; margin: 4px 0 8px; filter: drop-shadow(0 4px 12px rgba(251,191,36,.45)); }
+.chest-loot { background: #0a0e16; border: 1px solid var(--border); border-radius: 11px; padding: 10px; margin: 10px 0; font-size: .82rem; line-height: 1.55; }
