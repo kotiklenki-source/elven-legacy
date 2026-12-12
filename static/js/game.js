@@ -866,7 +866,7 @@ function polishUp(id) {
   if (c.polish >= MAX_POLISH || state.ore < cost) return;
   state.ore -= cost; c.polish++;
   save(); render();
-  toast(`🛡️ ${UNIT(id).name}: шлифовка +${c.polish}`, 'card_pol_' + id, 1);
+  toast(`🛡️ ${UNIT(id).name}: ламинирование +${c.polish}`, 'card_pol_' + id, 1);
 }
 
 function pickTalent(id, tier, tid) {
@@ -1037,21 +1037,15 @@ function rich(html) {
 }
 
 function imgFallback(imgEl) {
-  if (!imgEl.dataset.fb) {
-    imgEl.dataset.fb = '1';
-    imgEl.classList.add('tint-' + imgEl.dataset.el);
-    imgEl.src = imgEl.dataset.base;
-  } else {
-    imgEl.onerror = null;
-    const d = document.createElement('div');
-    d.className = 'img-missing';
-    d.textContent = imgEl.dataset.cls === 'archers' ? '🏹' : '🌳';
-    imgEl.replaceWith(d);
-  }
+  imgEl.onerror = null;
+  const d = document.createElement('div');
+  d.className = 'img-missing';
+  d.textContent = imgEl.dataset.cls === 'archers' ? '🏹' : '🌳';
+  imgEl.replaceWith(d);
 }
 function img(file, element, cls) {
-  const suf = ELEMENTS[element].suffix;
-  return `<img src="/static/assets/units/${file}${suf}.webp" data-base="/static/assets/units/${file}.webp" data-el="${element}" data-cls="${cls}" alt="" loading="lazy" onerror="imgFallback(this)">`;
+  const tint = element && element !== 'common' ? ` class="tint-${element}"` : '';
+  return `<img src="/static/assets/units/${file}.webp"${tint} data-cls="${cls}" alt="" loading="lazy" onerror="imgFallback(this)">`;
 }
 const starsHtml = n => `<span class="stars">${'★'.repeat(n)}<span class="off">${'★'.repeat(MAX_STARS - n)}</span></span>`;
 const bar = (v, max, cls) => `<div class="bar ${cls || ''}"><i style="width:${clamp(v / max * 100, 0, 100)}%"></i></div>`;
@@ -1087,7 +1081,7 @@ function renderHUD() {
       ${pill('🟨', state.ingots, 'Золотые слитки — каждый 5-й рубеж Тренировки Лорда', 'ingot-pill')}
       ${pill('🌲', state.wood, 'Древесина — постройки')}
       ${pill('📜', state.scrolls, 'Свитки опыта — уровень карточек')}
-      ${pill('⛏️', state.ore, 'Руда шлифовки — заточка снаряжения')}
+      ${pill('⛏️', state.ore, 'Руда ламинирования — усиление карт')}
       ${pill('🧪', po.heal, 'Зелье исцеления')}
       ${pill('💣', po.bomb, 'Огненная бомба (Поход Лорда)')}
       ${pill('🪨', po.skin, 'Каменная кожа (Поход Лорда)')}
@@ -1537,7 +1531,7 @@ function renderCardScreen(id) {
              <button class="btn btn-ghost" style="margin-top:6px" disabled>🔴 МИФИЧЕСКИЙ РАНГ (МАКСИМУМ)</button>`}
       </div>
 
-      <div class="sys"><h4><span>🛡️ Шлифовка снаряжения +${c.polish} / ${MAX_POLISH}</span></h4>
+      <div class="sys"><h4><span>🛡️ Ламинирование +${c.polish} / ${MAX_POLISH}</span></h4>
         <div class="muted">Бонус: Атака +${c.polish * 3}% · Броня +${c.polish * 2} · Шанс крита +${c.polish}%</div>${bar(c.polish, MAX_POLISH, 'gold')}
         <button class="btn btn-sm btn-gold" style="margin-top:6px" ${c.polish >= MAX_POLISH || state.ore < polishCost(c.polish) ? 'disabled' : ''} onclick="polishUp('${id}')">${c.polish >= MAX_POLISH ? 'Максимум' : `Закалить (${polishCost(c.polish)} ⛏️)`}</button>
       </div>
