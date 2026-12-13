@@ -1371,7 +1371,7 @@ const ICON_PATHS = {
   star:     'battle/star_upgrade.webp'
 };
 function gIcon(rel, size, title) {
-  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=6" alt=""${title ? ` title="${title}"` : ''}>`;
+  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=7" alt=""${title ? ` title="${title}"` : ''}>`;
 }
 function ic(name) {
   const path = ICON_PATHS[name];
@@ -1534,13 +1534,13 @@ function renderCitadel() {
       badge: cl < TOTAL_STAGES && state.energy >= CAMPAIGN_ENERGY_COST ? '10⚡' : '', badgeCls: 'green'
     },
     {
-      id: 'patrol', onclick: 'openPatrolModal()', icon: '<span class="raw-ico">🗺️</span>', title: 'Патрулирование',
+      id: 'patrol', onclick: 'openPatrolModal()', icon: gIcon('locations/patrol.webp', 'md'), title: 'Патрулирование',
       sub: 'AFK-добыча золота, опыта Лорда, руды и свитков (до 12 ч)',
       status: pat ? `<span id="citPatrolTimer">${fmtHM(pat.elapsed)} / 12:00</span>` : 'Загрузка…',
       badge: pat && pat.canClaim ? 'Собрать' : '', badgeCls: 'green'
     },
     {
-      id: 'mines', icon: '<span class="raw-ico">⛏️</span>', title: 'Активные шахты',
+      id: 'mines', icon: gIcon('locations/mines_hub.webp', 'md'), title: 'Активные шахты',
       sub: '4 ресурсные шахты с улучшением и ускорением ×2',
       status: minesData ? `Склад: ${mSum.avgFill}%` : 'Загрузка…',
       badge: mSum.ready20 ? 'Есть добыча' : '', badgeCls: 'green'
@@ -2159,7 +2159,7 @@ function renderEquipment() {
   const av = lordAvatarObj(), fr = lordFrameObj();
   const slotHtml = it => `
     <button type="button" class="equip-slot" style="border-color:${it.rarity_color}" title="${it.name} (+${it.enhance_level})" onclick="openEquipModal('${it.slot_key}')">
-      <span class="equip-ico">${it.emoji}</span>
+      <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
       <span class="equip-enh">+${it.enhance_level}</span>
       <span class="equip-pol">${it.polish_pct}%</span>
       ${it.pending ? '<span class="equip-pend-dot" title="Есть новая шлифовка"></span>' : ''}
@@ -2230,7 +2230,7 @@ function renderEquipModal() {
   $('equipBox').innerHTML = rich(`
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
       <div class="equip-slot" style="width:54px;height:54px;border-color:${it.rarity_color};cursor:default">
-        <span class="equip-ico">${it.emoji}</span>
+        <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
         <span class="equip-enh">+${it.enhance_level}</span>
       </div>
       <div style="flex:1;min-width:0">
@@ -2712,7 +2712,7 @@ function closePatrolModal() {
 }
 function renderPatrolModal() {
   if (!patrolData) {
-    $('patrolBox').innerHTML = `<div class="b-head"><b><span class="raw-ico">🗺️</span> Патрулирование</b><button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closePatrolModal()">✕</button></div><div class="muted">Загрузка данных патруля…</div>`;
+    $('patrolBox').innerHTML = `<div class="b-head"><b>${gIcon('locations/patrol.webp', 'sm')} Патрулирование</b><button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closePatrolModal()">✕</button></div><div class="muted">Загрузка данных патруля…</div>`;
     return;
   }
   const pat = calcPatrolLive();
@@ -2723,7 +2723,7 @@ function renderPatrolModal() {
 
   $('patrolBox').innerHTML = rich(`
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-      <b style="display:inline-flex;align-items:center;gap:6px;font-size:.95rem"><span class="raw-ico">🗺️</span> Патрулирование (до 12 ч)</b>
+      <b style="display:inline-flex;align-items:center;gap:6px;font-size:.95rem">${gIcon('locations/patrol.webp', 'md')} Патрулирование (до 12 ч)</b>
       <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closePatrolModal()">✕</button>
     </div>
     <div class="panel" style="padding:9px;margin-bottom:8px">
@@ -2805,10 +2805,16 @@ const MINE_RES_ICONS = {
   wood: 'resources/tree_pine.webp',
   gems: 'resources/mana_crystals.webp'
 };
+const MINE_ICONS = {
+  gold_mine:   'locations/mine_gold.webp',
+  iron_mine:   'locations/mine_iron.webp',
+  timber_camp: 'locations/mine_timber.webp',
+  gem_quarry:  'locations/mine_crystal.webp'
+};
 function renderMines() {
   if (!minesData) {
     if (authToken) fetchMines();
-    return `<div class="screen-head"><b><span class="raw-ico">⛏️</span> Активные шахты</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div><div class="panel muted">Загрузка шахт…</div>`;
+    return `<div class="screen-head"><b style="display:inline-flex;align-items:center;gap:6px">${gIcon('locations/mines_hub.webp', 'md')} Активные шахты</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div><div class="panel muted">Загрузка шахт…</div>`;
   }
   const mines = minesData.mines || [];
   const anyReady = mines.some(m => m.unlocked && (calcMineLive(m).acc > 0 || m.bonus_ingots > 0));
@@ -2829,7 +2835,7 @@ function renderMines() {
     return `
       <div class="mine-card ${m.unlocked ? '' : 'locked'}" data-mine="${m.mine_key}">
         <div class="mine-head">
-          <div class="mine-ico-box"><span class="raw-ico">${m.emoji}</span></div>
+          <div class="mine-ico-box">${gIcon(MINE_ICONS[m.mine_key] || 'locations/mines_hub.webp', 'md')}</div>
           <div style="flex:1;min-width:0">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
               <b>${m.name}</b>
@@ -2858,7 +2864,7 @@ function renderMines() {
 
   return `
     <div class="screen-head">
-      <b><span class="raw-ico">⛏️</span> Активные шахты</b>
+      <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('locations/mines_hub.webp', 'md')} Активные шахты</b>
       <div style="display:flex;gap:6px">
         <button class="btn btn-sm" style="margin:0" ${anyReady ? '' : 'disabled'} onclick="claimMines('all')">Собрать всё</button>
         <button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button>
