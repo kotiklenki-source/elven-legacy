@@ -2,7 +2,7 @@
 /* Elven Legacy: Rift Awakening — статические игровые данные (v3 Xaos Edition) */
 
 const BASE_ENERGY = 100;
-const ENERGY_PER_ACC_LVL = 5;
+const ENERGY_PER_ACC_LVL = 2;
 const ENERGY_REGEN_SEC = 15;
 const CAMPAIGN_ENERGY_COST = 10;
 const HUNT_ENERGY_COST = 10;
@@ -207,7 +207,7 @@ const NAV = [
 ];
 
 const TRAINING_STATS = [
-  { key: 'stamina', icon: '⚡', name: 'Выносливость (Энергия)', cap: Infinity, baseGold: 130, stepGold: 52, desc: '+10 к макс. энергии, ускоряет регенерацию и сразу даёт +10 ⚡ (на 5-м ур. за 🟨 — ×2 прирост: +20 ⚡)' },
+  { key: 'stamina', icon: '⚡', name: 'Выносливость (Энергия)', cap: Infinity, baseGold: 130, stepGold: 52, desc: '+3 к макс. энергии, плавно ускоряет регенерацию и сразу даёт +3 ⚡ (на 5-м ур. за 🟨 — ×2 прирост: +6 ⚡)' },
   { key: 'hp',      icon: '❤️', name: 'Здоровье Лорда',        cap: Infinity, baseGold: 118, stepGold: 46, desc: '+65 HP Лорду и +20 HP отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
   { key: 'atk',     icon: '⚔️', name: 'Атака Лорда',           cap: Infinity, baseGold: 124, stepGold: 50, desc: '+12 Атаки Лорду и +4 Атаки отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
   { key: 'armor',   icon: '🛡️', name: 'Защита Лорда',          cap: Infinity, baseGold: 110, stepGold: 42, desc: '+5 Защиты Лорду и +2 Брони отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
@@ -252,6 +252,7 @@ const ICON_NAMES = {
   key: 'Золотой ключ (открывает сундуки)',
   riftstone: 'Камень Разлома (вход в Разлом)',
   token: 'Билеты Арены',
+  medal: 'Медали Арены',
   trophy: 'Кубки рейтинга',
   frost: 'Ледяная печать',
   infernal: 'Огненная печать',
