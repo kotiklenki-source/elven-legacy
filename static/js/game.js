@@ -30,6 +30,7 @@ function mulberry32(a) {
 /* ============ СОСТОЯНИЕ ============ */
 let state;
 let lordEquip = { items: [], totals: { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
+let equipBusy = false;
 let patrolData = null;
 let minesData = null;
 const ui = {
@@ -1394,7 +1395,7 @@ const ICON_PATHS = {
   star:     'battle/star_upgrade.webp'
 };
 function gIcon(rel, size, title) {
-  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=7" alt=""${title ? ` title="${title}"` : ''}>`;
+  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=8" alt=""${title ? ` title="${title}"` : ''}>`;
 }
 function ic(name) {
   const path = ICON_PATHS[name];
@@ -1559,7 +1560,7 @@ function renderCitadel() {
     },
     {
       id: 'patrol', onclick: 'openPatrolModal()', icon: gIcon('locations/patrol.webp', 'md'), title: 'Патрулирование',
-      sub: patrolData && patrolData.locations ? `${(patrolData.locations.find(x => x.key === patrolData.active_location) || {}).name || 'Лесная роща'} · <span class="raw-ico">${(patrolData.active_reagent || {}).emoji || '🌿'}</span>` : 'AFK-добыча ресурсов и алхимических реагентов',
+      sub: patrolData && patrolData.locations ? `${(patrolData.locations.find(x => x.key === patrolData.active_location) || {}).name || 'Лесная роща'} · ${gIcon((patrolData.active_reagent || {}).icon || 'reagents/herb.webp', 'sm')}` : 'AFK-добыча ресурсов и алхимических реагентов',
       status: pat ? `<span id="citPatrolTimer">${fmtHM(pat.elapsed)} / 12:00</span>` : 'Загрузка…',
       badge: pat && pat.canClaim ? 'Собрать' : '', badgeCls: 'green'
     },
@@ -1882,10 +1883,10 @@ function alchemyPanel() {
   const rg = (patrolData && patrolData.reagents) || {};
   const items = Object.keys(POTIONS).map(k => {
     const p = POTIONS[k];
-    const rInfo = REAGENT_MAP[p.reagent] || { name: '', emoji: '🌿' };
+    const rInfo = REAGENT_MAP[p.reagent] || { name: '', icon: 'reagents/herb.webp' };
     const haveRg = rg[p.reagent] || 0;
     const ok = state.gold >= p.gold && haveRg >= p.reagentCost;
-    return `<button class="btn btn-gold" style="padding:8px 7px;font-size:.72rem" ${ok ? '' : 'disabled'} onclick="craftPotion('${k}')">${p.token} ${p.name} (<span class="inline-token">${p.reagentCost} <span class="raw-ico">${rInfo.emoji}</span></span> + <span class="inline-token">${p.gold} 🪙</span>)<br><small style="font-weight:500">${p.short} · ×${state.potions[k]}</small></button>`;
+    return `<button class="btn btn-gold" style="padding:8px 7px;font-size:.72rem" ${ok ? '' : 'disabled'} onclick="craftPotion('${k}')">${p.token} ${p.name} (<span class="inline-token">${p.reagentCost} ${gIcon(rInfo.icon, 'sm')}</span> + <span class="inline-token">${p.gold} 🪙</span>)<br><small style="font-weight:500">${p.short} · ×${state.potions[k]}</small></button>`;
   }).join('');
   return `<div class="panel"><div class="b-head"><span>⚗️ Алхимия — варка за реагенты Патруля</span></div>
     <div class="muted" style="margin-bottom:8px">Реагенты добываются в «Патрулировании». Бомбы и Каменная кожа — для Похода 1v1, Ярость — для отряда 5v5, Исцеление — везде.</div>
@@ -2019,7 +2020,7 @@ function renderCityShop() {
     return `
       <div class="shop-item epoch-${selTier.set_key || 'scout'}" style="border-color:${selTier.color}88">
         <div class="equip-slot epoch-${selTier.set_key || 'scout'}" style="width:48px;height:48px;border-color:${selTier.color};cursor:default;flex-shrink:0">
-          <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
+          <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=8" alt="${it.label}">
           ${enh ? `<span class="equip-enh">+${enh}</span>` : ''}
         </div>
         <div style="flex:1;min-width:0">
@@ -2096,7 +2097,7 @@ function renderCityForge() {
           </div>
           ${enhMax
             ? `<span class="b-lvl max">МАКС +15</span>`
-            : `<button class="btn btn-sm" ${canEnh ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
+            : `<button class="btn btn-sm" ${canEnh && !equipBusy ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
         </div>`;
     } else {
       if (it.pending) {
@@ -2112,8 +2113,8 @@ function renderCityForge() {
             </div>
           </div>
           <div class="row">
-            <button class="btn btn-sm" onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять</button>
-            <button class="btn btn-ghost btn-sm" style="margin:0" onclick="applyPolishEquip('${it.slot_key}', false)">Оставить</button>
+            <button class="btn btn-sm" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять</button>
+            <button class="btn btn-ghost btn-sm" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', false)">Оставить</button>
           </div>`;
       } else {
         bodyHtml = `
@@ -2121,7 +2122,7 @@ function renderCityForge() {
             <div style="font-size:.74rem">
               Качество: <b>${it.polish_pct}%</b> · ${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}
             </div>
-            <button class="btn btn-gold btn-sm" ${canPol ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>
+            <button class="btn btn-gold btn-sm" ${canPol && !equipBusy ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>
           </div>`;
       }
     }
@@ -2130,7 +2131,7 @@ function renderCityForge() {
       <div class="panel" style="padding:9px 10px;margin-bottom:7px;border-color:${it.rarity_color}55">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
           <div class="equip-slot" style="width:42px;height:42px;border-color:${it.rarity_color};cursor:default;flex-shrink:0">
-            <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
+            <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=8" alt="${it.label}">
             <span class="equip-enh">+${it.enhance_level}</span>
           </div>
           <div style="flex:1;min-width:0">
@@ -2188,7 +2189,7 @@ function renderCityAlchemy() {
   if (!patrolData && authToken) fetchPatrol();
   const rg = (patrolData && patrolData.reagents) || {};
   const rgBar = REAGENT_DEFS.map(r =>
-    pill(`<span class="raw-ico">${r.emoji}</span>`, rg[r.key] || 0, `${r.name} (добывается в Патрулировании)`)
+    pill(gIcon(r.icon, 'sm'), rg[r.key] || 0, `${r.name} (добывается в Патрулировании)`)
   ).join('');
   return `<div class="screen-head"><b>${gIcon('resources/potion_health.webp', 'md')} Алхимия</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
     <div class="local-res-bar">${rgBar}</div>
@@ -2543,8 +2544,8 @@ function renderEquipModal() {
         </div>
       </div>
       <div class="row">
-        <button type="button" class="btn" onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять новое</button>
-        <button type="button" class="btn btn-ghost" style="margin:0" onclick="applyPolishEquip('${it.slot_key}', false)">Оставить старое</button>
+        <button type="button" class="btn" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять новое</button>
+        <button type="button" class="btn btn-ghost" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', false)">Оставить старое</button>
       </div>`;
   }
 
@@ -2570,12 +2571,12 @@ function renderEquipModal() {
       <div class="b-head"><span>Заточка (+${it.enhance_level} / 15)</span><span class="muted">+5/+10/+15 → ранг</span></div>
       ${enhMax
         ? '<button type="button" class="btn btn-ghost" style="margin:0" disabled>МАКСИМАЛЬНАЯ ЗАТОЧКА (+15)</button>'
-        : `<button type="button" class="btn" ${canEnh ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить до +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
+        : `<button type="button" class="btn" ${canEnh && !equipBusy ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить до +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
     </div>
 
     <div class="panel" style="margin-bottom:0;padding:9px">
       <div class="b-head"><span>Шлифовка качества (60–100%)</span><span class="muted">сейчас ${it.polish_pct}%</span></div>
-      ${pendHtml || `<button type="button" class="btn btn-gold" ${canPol ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>`}
+      ${pendHtml || `<button type="button" class="btn btn-gold" ${canPol && !equipBusy ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>`}
     </div>
   `);
 }
@@ -2588,8 +2589,12 @@ async function flushSaveIfPending() {
 }
 async function enhanceEquip(slotKey) {
   if (!authToken) return toast('Войдите в аккаунт для сохранения экипировки', 'eq_auth');
-  await flushSaveIfPending();
+  if (equipBusy) return;
+  equipBusy = true;
+  render();
+  if (!$('equipModal').hidden) renderEquipModal();
   try {
+    await flushSaveIfPending();
     const res = await fetch('/api/equipment/enhance', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
@@ -2601,15 +2606,23 @@ async function enhanceEquip(slotKey) {
     state.ore = data.ore;
     lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-    render();
-    renderEquipModal();
     toast(data.promoted ? `Ранг повышен: ${data.item.name} → ${data.item.rarity_name}!` : `${data.item.name} заточен до +${data.item.enhance_level}`, 'eq_enh_' + slotKey, 1);
-  } catch (e) { toast('Ошибка связи с сервером', 'eq_net'); }
+  } catch (e) {
+    toast('Ошибка связи с сервером', 'eq_net');
+  } finally {
+    equipBusy = false;
+    render();
+    if (!$('equipModal').hidden) renderEquipModal();
+  }
 }
 async function polishEquip(slotKey) {
   if (!authToken) return toast('Войдите в аккаунт для сохранения экипировки', 'eq_auth');
-  await flushSaveIfPending();
+  if (equipBusy) return;
+  equipBusy = true;
+  render();
+  if (!$('equipModal').hidden) renderEquipModal();
   try {
+    await flushSaveIfPending();
     const res = await fetch('/api/equipment/polish', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
@@ -2621,12 +2634,20 @@ async function polishEquip(slotKey) {
     state.ingots = data.ingots;
     lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-    renderHUD();
-    renderEquipModal();
-  } catch (e) { toast('Ошибка связи с сервером', 'eq_net'); }
+  } catch (e) {
+    toast('Ошибка связи с сервером', 'eq_net');
+  } finally {
+    equipBusy = false;
+    render();
+    if (!$('equipModal').hidden) renderEquipModal();
+  }
 }
 async function applyPolishEquip(slotKey, accept) {
   if (!authToken) return;
+  if (equipBusy) return;
+  equipBusy = true;
+  render();
+  if (!$('equipModal').hidden) renderEquipModal();
   try {
     const res = await fetch('/api/equipment/polish/apply', {
       method: 'POST',
@@ -2636,10 +2657,14 @@ async function applyPolishEquip(slotKey, accept) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Ошибка применения шлифовки', 'eq_err');
     lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
-    render();
-    renderEquipModal();
     toast(accept ? `Шлифовка принята (${data.item.polish_pct}%)` : 'Оставлены прежние параметры', 'eq_pol_ok');
-  } catch (e) { toast('Ошибка связи с сервером', 'eq_net'); }
+  } catch (e) {
+    toast('Ошибка связи с сервером', 'eq_net');
+  } finally {
+    equipBusy = false;
+    render();
+    if (!$('equipModal').hidden) renderEquipModal();
+  }
 }
 
 function renderClans() {
@@ -3038,17 +3063,19 @@ function renderPatrolModal() {
   }
   const pat = calcPatrolLive();
   const r = patrolData.rates;
-  const rg = patrolData.active_reagent || { key: 'herb', name: 'Травы рощи', emoji: '🌿' };
+  const rg = patrolData.active_reagent || { key: 'herb', name: 'Травы рощи', icon: 'reagents/herb.webp' };
+  const rgIcon = rg.icon || (REAGENT_MAP[rg.key] && REAGENT_MAP[rg.key].icon) || 'reagents/herb.webp';
   const quickLeft = Math.max(0, patrolData.quick_max_daily - patrolData.quick_runs_today);
   const canQuick = quickLeft > 0 && state.energy >= patrolData.quick_energy_cost;
 
   const locsHtml = (patrolData.locations || []).map(l => {
     const active = l.key === patrolData.active_location;
+    const lRgIcon = l.reagent_icon || (REAGENT_MAP[l.reagent] && REAGENT_MAP[l.reagent].icon) || 'reagents/herb.webp';
     return `<button type="button" class="patrol-loc ${active ? 'active' : ''} ${l.unlocked ? '' : 'locked'}" onclick="selectPatrolLoc('${l.key}')">
       ${gIcon(l.icon, 'md')}
       <div style="min-width:0;flex:1">
         <b>${l.name}</b>
-        <small>${l.unlocked ? `×${l.mult} · <span class="raw-ico">${l.reagent_emoji}</span> +${l.reagent_hr}/ч` : `🔒 Ур.${l.req_lvl} / Гл.${l.req_ch}`}</small>
+        <small>${l.unlocked ? `<span class="inline-token">×${l.mult}</span> · <span class="inline-token">${gIcon(lRgIcon, 'sm')} +${l.reagent_hr}/ч</span>` : `🔒 Ур.${l.req_lvl} / Гл.${l.req_ch}`}</small>
       </div>
     </button>`;
   }).join('');
@@ -3068,7 +3095,7 @@ function renderPatrolModal() {
         <span class="inline-token">${fmt(r.xp)} ${gIcon('battle/xp_rune.webp', 'sm')}</span>
         <span class="inline-token">${r.ore} ⛏️</span>
         <span class="inline-token">${r.scrolls} 📜</span>
-        <span class="inline-token">${r.reagent || 0} <span class="raw-ico">${rg.emoji}</span></span>
+        <span class="inline-token">${r.reagent || 0} ${gIcon(rgIcon, 'sm')}</span>
       </div>
     </div>
     <div class="panel" style="padding:9px;margin-bottom:10px;background:#0a0e16">
@@ -3078,7 +3105,7 @@ function renderPatrolModal() {
         <span class="inline-token"><b>+${fmt(pat.pending.xp)}</b> ${gIcon('battle/xp_rune.webp', 'sm')}</span>
         <span class="inline-token"><b>+${pat.pending.ore}</b> ⛏️</span>
         <span class="inline-token"><b>+${pat.pending.scrolls}</b> 📜</span>
-        <span class="inline-token"><b>+${pat.pending.reagent || 0}</b> <span class="raw-ico">${rg.emoji}</span></span>
+        <span class="inline-token"><b>+${pat.pending.reagent || 0}</b> ${gIcon(rgIcon, 'sm')}</span>
       </div>
       ${!pat.canClaim ? '<div class="muted" style="margin-top:5px;color:#fde68a">Сбор доступен от 5 минут патрулирования (00:05).</div>' : ''}
     </div>

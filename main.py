@@ -504,18 +504,18 @@ PATROL_QUICK_ENERGY_COST = 20
 PATROL_QUICK_HOURS = 2
 
 REAGENT_DEFS = [
-    {"key": "herb",          "name": "Травы рощи",       "emoji": "🌿"},
-    {"key": "ash_dust",      "name": "Огненная пыль",    "emoji": "🔥"},
-    {"key": "stone_essence", "name": "Каменная эссенция","emoji": "🪨"},
-    {"key": "rune_powder",   "name": "Рунический порошок","emoji": "✨"},
+    {"key": "herb",          "name": "Травы рощи",       "emoji": "🌿", "icon": "reagents/herb.webp"},
+    {"key": "ash_dust",      "name": "Огненная пыль",    "emoji": "🔥", "icon": "reagents/ash_dust.webp"},
+    {"key": "stone_essence", "name": "Каменная эссенция","emoji": "🪨", "icon": "reagents/stone_essence.webp"},
+    {"key": "rune_powder",   "name": "Рунический порошок","emoji": "✨", "icon": "reagents/rune_powder.webp"},
 ]
 REAGENT_MAP = {r["key"]: r for r in REAGENT_DEFS}
 
 PATROL_LOCATIONS = [
-    {"key": "grove",         "name": "Лесная роща",       "req_lvl": 1,  "req_ch": 0,  "mult": 1.0,  "reagent": "herb",          "reagent_hr": 3, "icon": "locations/loc_forest.webp"},
-    {"key": "ashlands",      "name": "Пепельные пустоши", "req_lvl": 15, "req_ch": 5,  "mult": 1.35, "reagent": "ash_dust",      "reagent_hr": 2, "icon": "locations/loc_ash_waste.webp"},
-    {"key": "deep_caves",    "name": "Глубинные копи",    "req_lvl": 30, "req_ch": 10, "mult": 1.75, "reagent": "stone_essence", "reagent_hr": 2, "icon": "locations/loc_crystal_mines.webp"},
-    {"key": "ancient_ruins", "name": "Древние руины",     "req_lvl": 50, "req_ch": 15, "mult": 2.25, "reagent": "rune_powder",   "reagent_hr": 2, "icon": "locations/loc_ruins.webp"},
+    {"key": "grove",         "name": "Лесная роща",       "req_lvl": 1,  "req_ch": 0,  "mult": 1.0,  "reagent": "herb",          "reagent_hr": 3, "icon": "locations/patrol_grove.webp"},
+    {"key": "ashlands",      "name": "Пепельные пустоши", "req_lvl": 15, "req_ch": 5,  "mult": 1.35, "reagent": "ash_dust",      "reagent_hr": 2, "icon": "locations/patrol_ashlands.webp"},
+    {"key": "deep_caves",    "name": "Глубинные копи",    "req_lvl": 30, "req_ch": 10, "mult": 1.75, "reagent": "stone_essence", "reagent_hr": 2, "icon": "locations/patrol_deep_caves.webp"},
+    {"key": "ancient_ruins", "name": "Древние руины",     "req_lvl": 50, "req_ch": 15, "mult": 2.25, "reagent": "rune_powder",   "reagent_hr": 2, "icon": "locations/patrol_ancient_ruins.webp"},
 ]
 PATROL_LOC_MAP = {l["key"]: l for l in PATROL_LOCATIONS}
 
@@ -631,11 +631,12 @@ def get_patrol_payload(conn: sqlite3.Connection, user_id: int, save_obj: Optiona
             "unlocked": (lord_lvl >= l["req_lvl"]) or (chapters >= l["req_ch"]),
             "reagent_name": rg["name"],
             "reagent_emoji": rg["emoji"],
+            "reagent_icon": rg["icon"],
         })
     rg_active = REAGENT_MAP[active_loc["reagent"]]
     return {
         "active_location": active_loc_key,
-        "active_reagent": {"key": rg_active["key"], "name": rg_active["name"], "emoji": rg_active["emoji"]},
+        "active_reagent": {"key": rg_active["key"], "name": rg_active["name"], "emoji": rg_active["emoji"], "icon": rg_active["icon"]},
         "locations": locations,
         "reagents": reagents,
         "last_claim_ts": int(row["last_claim_ts"]),

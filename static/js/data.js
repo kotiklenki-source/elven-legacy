@@ -230,10 +230,10 @@ const CLAN_DONATIONS = [
 
 /* Алхимические реагенты из Патрулирования */
 const REAGENT_DEFS = [
-  { key: 'herb',          name: 'Травы рощи',        emoji: '🌿' },
-  { key: 'ash_dust',      name: 'Огненная пыль',     emoji: '🔥' },
-  { key: 'stone_essence', name: 'Каменная эссенция', emoji: '🪨' },
-  { key: 'rune_powder',   name: 'Рунический порошок',emoji: '✨' }
+  { key: 'herb',          name: 'Травы рощи',        emoji: '🌿', icon: 'reagents/herb.webp' },
+  { key: 'ash_dust',      name: 'Огненная пыль',     emoji: '🔥', icon: 'reagents/ash_dust.webp' },
+  { key: 'stone_essence', name: 'Каменная эссенция', emoji: '🪨', icon: 'reagents/stone_essence.webp' },
+  { key: 'rune_powder',   name: 'Рунический порошок',emoji: '✨', icon: 'reagents/rune_powder.webp' }
 ];
 const REAGENT_MAP = Object.fromEntries(REAGENT_DEFS.map(r => [r.key, r]));
 
