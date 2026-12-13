@@ -218,18 +218,62 @@ class EquipShopBuyPayload(BaseModel):
     req_level: int
 
 
+EQUIP_SETS = [
+    {
+        "key": "scout", "name": "Кожа следопыта", "color": "#22c55e", "lvl_range": "1–20 ур.",
+        "thresholds": [
+            {"count": 4,  "hp": 120,  "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+120 HP"},
+            {"count": 8,  "hp": 0,    "atk": 25,  "armor": 0,   "crit_pct": 0.0,  "label": "+25 Атаки"},
+            {"count": 14, "hp": 0,    "atk": 0,   "armor": 15,  "crit_pct": 4.0,  "label": "+4% Крита, +15 Брони"},
+        ],
+    },
+    {
+        "key": "warden", "name": "Сталь стража", "color": "#94a3b8", "lvl_range": "30–40 ур.",
+        "thresholds": [
+            {"count": 4,  "hp": 350,  "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+350 HP"},
+            {"count": 8,  "hp": 0,    "atk": 70,  "armor": 0,   "crit_pct": 0.0,  "label": "+70 Атаки"},
+            {"count": 14, "hp": 0,    "atk": 0,   "armor": 45,  "crit_pct": 6.0,  "label": "+6% Крита, +45 Брони"},
+        ],
+    },
+    {
+        "key": "mithril", "name": "Мифрил рощи", "color": "#2dd4bf", "lvl_range": "50–60 ур.",
+        "thresholds": [
+            {"count": 4,  "hp": 800,  "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+800 HP"},
+            {"count": 8,  "hp": 0,    "atk": 160, "armor": 0,   "crit_pct": 0.0,  "label": "+160 Атаки"},
+            {"count": 14, "hp": 0,    "atk": 0,   "armor": 100, "crit_pct": 8.0,  "label": "+8% Крита, +100 Брони"},
+        ],
+    },
+    {
+        "key": "ancients", "name": "Золото Древних", "color": "#facc15", "lvl_range": "70–80 ур.",
+        "thresholds": [
+            {"count": 4,  "hp": 1800, "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+1 800 HP"},
+            {"count": 8,  "hp": 0,    "atk": 350, "armor": 0,   "crit_pct": 0.0,  "label": "+350 Атаки"},
+            {"count": 14, "hp": 0,    "atk": 0,   "armor": 220, "crit_pct": 10.0, "label": "+10% Крита, +220 Брони"},
+        ],
+    },
+    {
+        "key": "abyss", "name": "Сет Бездны", "color": "#c026d3", "lvl_range": "90–100 ур.",
+        "thresholds": [
+            {"count": 4,  "hp": 3500, "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+3 500 HP"},
+            {"count": 8,  "hp": 0,    "atk": 700, "armor": 0,   "crit_pct": 0.0,  "label": "+700 Атаки"},
+            {"count": 14, "hp": 0,    "atk": 0,   "armor": 450, "crit_pct": 14.0, "label": "+14% Крита, +450 Брони"},
+        ],
+    },
+]
+EQUIP_SET_MAP = {s["key"]: s for s in EQUIP_SETS}
+
 EQUIP_TIERS = [
-    {"tier_index": 0,  "req_level": 1,   "epoch": "Кожа следопыта",  "color": "#22c55e"},
-    {"tier_index": 1,  "req_level": 10,  "epoch": "Кожа следопыта",  "color": "#22c55e"},
-    {"tier_index": 2,  "req_level": 20,  "epoch": "Кожа следопыта",  "color": "#22c55e"},
-    {"tier_index": 3,  "req_level": 30,  "epoch": "Сталь стража",    "color": "#38bdf8"},
-    {"tier_index": 4,  "req_level": 40,  "epoch": "Сталь стража",    "color": "#38bdf8"},
-    {"tier_index": 5,  "req_level": 50,  "epoch": "Мифрил рощи",     "color": "#a855f7"},
-    {"tier_index": 6,  "req_level": 60,  "epoch": "Мифрил рощи",     "color": "#a855f7"},
-    {"tier_index": 7,  "req_level": 70,  "epoch": "Золото Древних",  "color": "#facc15"},
-    {"tier_index": 8,  "req_level": 80,  "epoch": "Золото Древних",  "color": "#facc15"},
-    {"tier_index": 9,  "req_level": 90,  "epoch": "Сет Бездны",      "color": "#f43f5e"},
-    {"tier_index": 10, "req_level": 100, "epoch": "Сет Бездны",      "color": "#f43f5e"},
+    {"tier_index": 0,  "req_level": 1,   "set_key": "scout",    "epoch": "Кожа следопыта",  "color": "#22c55e"},
+    {"tier_index": 1,  "req_level": 10,  "set_key": "scout",    "epoch": "Кожа следопыта",  "color": "#22c55e"},
+    {"tier_index": 2,  "req_level": 20,  "set_key": "scout",    "epoch": "Кожа следопыта",  "color": "#22c55e"},
+    {"tier_index": 3,  "req_level": 30,  "set_key": "warden",   "epoch": "Сталь стража",    "color": "#94a3b8"},
+    {"tier_index": 4,  "req_level": 40,  "set_key": "warden",   "epoch": "Сталь стража",    "color": "#94a3b8"},
+    {"tier_index": 5,  "req_level": 50,  "set_key": "mithril",  "epoch": "Мифрил рощи",     "color": "#2dd4bf"},
+    {"tier_index": 6,  "req_level": 60,  "set_key": "mithril",  "epoch": "Мифрил рощи",     "color": "#2dd4bf"},
+    {"tier_index": 7,  "req_level": 70,  "set_key": "ancients", "epoch": "Золото Древних",  "color": "#facc15"},
+    {"tier_index": 8,  "req_level": 80,  "set_key": "ancients", "epoch": "Золото Древних",  "color": "#facc15"},
+    {"tier_index": 9,  "req_level": 90,  "set_key": "abyss",    "epoch": "Сет Бездны",      "color": "#c026d3"},
+    {"tier_index": 10, "req_level": 100, "set_key": "abyss",    "epoch": "Сет Бездны",      "color": "#c026d3"},
 ]
 EQUIP_TIER_BY_LVL = {t["req_level"]: t for t in EQUIP_TIERS}
 EQUIP_TIER_BY_IDX = {t["tier_index"]: t for t in EQUIP_TIERS}
@@ -383,6 +427,7 @@ def serialize_equip_item(row: sqlite3.Row) -> dict[str, Any]:
         "name": row["name"],
         "req_level": req_lvl,
         "tier_index": tier_idx,
+        "set_key": t_info["set_key"],
         "epoch_name": t_info["epoch"],
         "epoch_color": t_info["color"],
         "rarity": int(row["rarity"]),
@@ -417,11 +462,38 @@ def get_user_equipment_payload(conn: sqlite3.Connection, user_id: int) -> dict[s
             totals["crit_pct"] = round(totals["crit_pct"] + float(bv), 1)
         elif bt in totals:
             totals[bt] += int(bv)
+    set_counts = {s["key"]: 0 for s in EQUIP_SETS}
+    for it in items:
+        sk = it.get("set_key") or "scout"
+        if sk in set_counts:
+            set_counts[sk] += 1
+
+    sets_payload = []
+    for s in EQUIP_SETS:
+        cnt = set_counts[s["key"]]
+        th_list = []
+        for th in s["thresholds"]:
+            active = cnt >= th["count"]
+            if active:
+                totals["hp"] += th["hp"]
+                totals["atk"] += th["atk"]
+                totals["armor"] += th["armor"]
+                totals["crit_pct"] = round(totals["crit_pct"] + th["crit_pct"], 1)
+            th_list.append({"count": th["count"], "label": th["label"], "active": active})
+        sets_payload.append({
+            "key": s["key"],
+            "name": s["name"],
+            "color": s["color"],
+            "lvl_range": s["lvl_range"],
+            "equipped_count": cnt,
+            "thresholds": th_list,
+        })
+
     shop_tiers = [
         {**t, "mult": round(equip_tier_mult(t["tier_index"]), 2), "cost": equip_shop_cost(t["tier_index"])}
         for t in EQUIP_TIERS
     ]
-    return {"items": items, "totals": totals, "shop_tiers": shop_tiers}
+    return {"items": items, "totals": totals, "sets": sets_payload, "shop_tiers": shop_tiers}
 
 
 # ============ ПАТРУЛИРОВАНИЕ И АКТИВНЫЕ ШАХТЫ ============

@@ -2017,8 +2017,8 @@ function renderCityShop() {
     else actionHtml = `<button class="btn btn-sm" ${canBuy ? '' : 'disabled'} onclick="buyEquipTier('${it.slot_key}', ${selTier.req_level})">Купить (${costHtml})</button>`;
 
     return `
-      <div class="shop-item" style="border-color:${selTier.color}55">
-        <div class="equip-slot" style="width:48px;height:48px;border-color:${selTier.color};cursor:default;flex-shrink:0">
+      <div class="shop-item epoch-${selTier.set_key || 'scout'}" style="border-color:${selTier.color}88">
+        <div class="equip-slot epoch-${selTier.set_key || 'scout'}" style="width:48px;height:48px;border-color:${selTier.color};cursor:default;flex-shrink:0">
           <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
           ${enh ? `<span class="equip-enh">+${enh}</span>` : ''}
         </div>
@@ -2033,6 +2033,11 @@ function renderCityShop() {
       </div>`;
   }).join('');
 
+  const selSet = ((lordEquip && lordEquip.sets) || []).find(s => s.key === selTier.set_key);
+  const setPills = selSet ? selSet.thresholds.map(th =>
+    `<span class="set-pill ${th.active ? 'active' : ''}">${th.count}/14: ${th.label}</span>`
+  ).join('') : '';
+
   return `
     <div class="screen-head">
       <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('equipment/city_equip_shop.webp', 'md')} Лавка снаряжения</b>
@@ -2040,8 +2045,12 @@ function renderCityShop() {
     </div>
     <div class="local-res-bar">${pill('🪙', state.gold, 'Золото')}${pill('⛏️', state.ore, 'Руда')}${pill('🟨', state.ingots, 'Слитки', 'ingot-pill')}</div>
     <div class="chips">${chips}</div>
-    <div class="panel" style="padding:8px 10px;border-color:${selTier.color}88">
-      <b style="color:${selTier.color}">${selTier.epoch} · Комплект Ур. ${selTier.req_level}</b>
+    <div class="panel epoch-${selTier.set_key || 'scout'}" style="padding:8px 10px;border-color:${selTier.color}99">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <b style="color:${selTier.color}">${selTier.epoch} · Ур. ${selTier.req_level}</b>
+        ${selSet ? `<span class="b-lvl">Собрано: ${selSet.equipped_count}/14</span>` : ''}
+      </div>
+      ${setPills ? `<div class="set-pills" style="margin:5px 0 4px">${setPills}</div>` : ''}
       <div class="muted">Заточка (+X) и редкость сохраняются при покупке! Шлифовка сбрасывается до 60%.</div>
     </div>
     ${list}`;
@@ -2059,7 +2068,7 @@ async function buyEquipTier(slotKey, reqLevel) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Ошибка покупки', 'eq_buy_err');
     state.gold = data.gold; state.ore = data.ore; state.ingots = data.ingots;
-    lordEquip = { items: data.items, totals: data.totals, shop_tiers: data.shop_tiers };
+    lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     render();
     toast(`Куплен ${data.item.name}! Заточка +${data.item.enhance_level} сохранена.`, 'eq_buy_' + slotKey);
@@ -2434,7 +2443,7 @@ async function fetchEquipment() {
     const res = await fetch('/api/equipment', { headers: { 'Authorization': 'Bearer ' + authToken } });
     if (res.ok) {
       const data = await res.json();
-      lordEquip = { items: data.items || [], totals: data.totals || { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
+      lordEquip = { items: data.items || [], totals: data.totals || { hp: 0, atk: 0, armor: 0, crit_pct: 0 }, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
       render();
       if (!$('equipModal').hidden && ui.equipSlot) renderEquipModal();
     }
@@ -2451,12 +2460,30 @@ function renderEquipment() {
   const eq = lordEquipTotals();
   const av = lordAvatarObj(), fr = lordFrameObj();
   const slotHtml = it => `
-    <button type="button" class="equip-slot" style="border-color:${it.rarity_color}" title="${it.name} (+${it.enhance_level})" onclick="openEquipModal('${it.slot_key}')">
+    <button type="button" class="equip-slot epoch-${it.set_key || 'scout'}" style="border-color:${it.rarity_color}" title="${it.name} (+${it.enhance_level})" onclick="openEquipModal('${it.slot_key}')">
       <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
       <span class="equip-enh">+${it.enhance_level}</span>
       <span class="equip-pol">${it.polish_pct}%</span>
       ${it.pending ? '<span class="equip-pend-dot" title="Есть новая шлифовка"></span>' : ''}
     </button>`;
+  const sets = ((lordEquip && lordEquip.sets) || []).filter(s => s.equipped_count > 0);
+  const setsHtml = sets.length ? `
+    <details class="panel equip-sets-box" open style="margin-top:8px">
+      <summary style="cursor:pointer;font-weight:700;font-size:.82rem;display:flex;justify-content:space-between;align-items:center">
+        <span>Бонусы сетов (${sets.reduce((n, s) => n + s.thresholds.filter(t => t.active).length, 0)} активн.)</span>
+        <span class="muted">нажми чтобы свернуть</span>
+      </summary>
+      <div style="margin-top:7px;display:flex;flex-direction:column;gap:6px">
+        ${sets.map(s => `
+          <div class="set-row">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:.75rem;margin-bottom:3px">
+              <b style="color:${s.color}">${s.name}</b>
+              <span class="muted"><b>${s.equipped_count}/14</b></span>
+            </div>
+            <div class="set-pills">${s.thresholds.map(th => `<span class="set-pill ${th.active ? 'active' : ''}">${th.count}/14: ${th.label}</span>`).join('')}</div>
+          </div>`).join('')}
+      </div>
+    </details>` : '';
   return `
     <div class="local-res-bar">
       ${pill('🪙', state.gold, 'Золото')}
@@ -2471,17 +2498,18 @@ function renderEquipment() {
           <b style="font-size:.86rem">${lordDisplayName()}</b>
           <div class="muted"><span class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Сила Лорда: <b style="color:#4ade80">${fmt(lordPower())}</b></span></div>
         </div>
-        <div style="font-size:.68rem;color:var(--muted);font-weight:700">Бонус от 14 слотов:</div>
+        <div style="font-size:.68rem;color:var(--muted);font-weight:700">Бонус от 14 слотов и сетов:</div>
         <div class="equip-totals">
           <div class="equip-tot-pill">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(eq.hp)}</b></div>
           <div class="equip-tot-pill">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(eq.atk)}</b></div>
           <div class="equip-tot-pill">${gIcon('battle/defense.webp', 'sm')} <b>+${fmt(eq.armor)}</b></div>
           <div class="equip-tot-pill">${gIcon('battle/target_crit.webp', 'sm')} <b>+${Number(eq.crit_pct || 0).toFixed(1)}%</b></div>
         </div>
-        <div class="muted" style="font-size:.65rem;line-height:1.3">Нажми на любой слот для заточки (+15) и шлифовки (60–100%).</div>
+        <div class="muted" style="font-size:.65rem;line-height:1.3">Нажми на слот для заточки (+15) и шлифовки (60–100%).</div>
       </div>
       <div class="equip-col">${right.map(slotHtml).join('')}</div>
-    </div>`;
+    </div>
+    ${setsHtml}`;
 }
 function openEquipModal(slotKey) {
   ui.equipSlot = slotKey;
@@ -2571,7 +2599,7 @@ async function enhanceEquip(slotKey) {
     if (!res.ok) return toast(data.detail || 'Недостаточно ресурсов', 'eq_err');
     state.gold = data.gold;
     state.ore = data.ore;
-    lordEquip = { items: data.items, totals: data.totals };
+    lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     render();
     renderEquipModal();
@@ -2591,7 +2619,7 @@ async function polishEquip(slotKey) {
     if (!res.ok) return toast(data.detail || 'Недостаточно ресурсов', 'eq_err');
     state.gold = data.gold;
     state.ingots = data.ingots;
-    lordEquip = { items: data.items, totals: data.totals };
+    lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     renderHUD();
     renderEquipModal();
@@ -2607,7 +2635,7 @@ async function applyPolishEquip(slotKey, accept) {
     });
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Ошибка применения шлифовки', 'eq_err');
-    lordEquip = { items: data.items, totals: data.totals };
+    lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     render();
     renderEquipModal();
     toast(accept ? `Шлифовка принята (${data.item.polish_pct}%)` : 'Оставлены прежние параметры', 'eq_pol_ok');
