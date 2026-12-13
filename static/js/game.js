@@ -35,6 +35,9 @@ let minesData = null;
 const ui = {
   tab: 'citadel',
   heroSub: 'equip',
+  citySub: null,
+  forgeTab: 'enhance',
+  shopTierIdx: null,
   equipSlot: null,
   clanEmblem: '🦅',
   chapter: 0,
@@ -1018,6 +1021,7 @@ function go(tab) {
   ui.cardId = null;
   if (tab === 'campaign') ui.chapter = currentCampaignChapter();
   if (tab === 'hunt') ui.huntLootHtml = '';
+  if (tab === 'city') ui.citySub = null;
   if (tab === 'training') { ui.tab = 'hero'; ui.heroSub = 'training'; }
   else if (tab === 'army') { ui.tab = 'hero'; ui.heroSub = 'army'; }
   else { ui.tab = tab; }
@@ -1864,7 +1868,261 @@ function alchemyPanel() {
     <div class="b-grid" style="margin-bottom:0">${items}</div></div>`;
 }
 
+function openCitySub(sub) {
+  ui.citySub = sub || null;
+  if (sub === 'shop') ui.shopTierIdx = null;
+  render();
+  window.scrollTo(0, 0);
+}
+
 function renderCity() {
+  if (ui.citySub === 'shop') return renderCityShop();
+  if (ui.citySub === 'forge') return renderCityForge();
+  if (ui.citySub === 'buildings') return renderCityBuildings();
+  if (ui.citySub === 'alchemy') return renderCityAlchemy();
+
+  const maxTier = unlockedUnitTier();
+  const pendingPol = ((lordEquip && lordEquip.items) || []).filter(x => x.pending).length;
+  const cards = [
+    {
+      sub: 'shop',
+      icon: gIcon('equipment/city_equip_shop.webp', 'md'),
+      title: 'Лавка снаряжения',
+      subTxt: '11 тиров комплектов (Ур. 1–100) · перенос заточки',
+      status: `Ур. ${state.player.level}`,
+      badge: ''
+    },
+    {
+      sub: 'forge',
+      icon: gIcon('equipment/city_forge.webp', 'md'),
+      title: 'Кузница',
+      subTxt: 'Заточка (+0..+15) и Шлифовка (60–100%) экипировки',
+      status: `${((lordEquip && lordEquip.items) || []).reduce((s, x) => s + x.enhance_level, 0)} зат.`,
+      badge: pendingPol ? `${pendingPol}` : '',
+      badgeCls: 'amber'
+    },
+    {
+      sub: 'buildings',
+      icon: gIcon('battle/bld_market.webp', 'md'),
+      title: 'Постройки и Найм',
+      subTxt: 'Древо Лучников, Роща Энтов и найм воинов',
+      status: `T1–T${maxTier}`,
+      badge: canUpgradeAnyBuilding() ? 'Улучшить' : '',
+      badgeCls: 'green'
+    },
+    {
+      sub: 'alchemy',
+      icon: gIcon('resources/potion_health.webp', 'md'),
+      title: 'Алхимия',
+      subTxt: 'Зелья исцеления, бомбы, каменная кожа и ярость',
+      status: `${Object.values(state.potions).reduce((a, b) => a + (b || 0), 0)} шт.`,
+      badge: ''
+    }
+  ];
+
+  const rows = cards.map(c => `
+    <div class="menu-row" onclick="openCitySub('${c.sub}')">
+      <span class="m-ico">${c.icon}</span>
+      <div class="m-main">
+        <div class="m-title">${c.title}</div>
+        <div class="m-sub">${c.subTxt}</div>
+      </div>
+      <div class="m-right">
+        <span class="m-status">${c.status}</span>
+        ${c.badge ? `<span class="m-badge ${c.badgeCls || ''}">${c.badge}</span>` : ''}
+        <span class="m-arr">›</span>
+      </div>
+    </div>`).join('');
+
+  return `<div class="screen-head"><b>${gIcon('battle/bld_market.webp', 'md')} Город</b><span class="muted">Выбери здание</span></div>
+    <div class="menu-list">${rows}</div>`;
+}
+
+function renderCityShop() {
+  const items = (lordEquip && lordEquip.items) || [];
+  const tiers = (lordEquip && lordEquip.shop_tiers) || [];
+  if (!items.length || !tiers.length) {
+    if (authToken) fetchEquipment();
+    return `<div class="screen-head"><b>${gIcon('equipment/city_equip_shop.webp', 'md')} Лавка снаряжения</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div><div class="panel muted">Загрузка ассортимента…</div>`;
+  }
+  const lvl = state.player.level;
+  if (ui.shopTierIdx === null) {
+    let best = 0;
+    tiers.forEach(t => { if (lvl >= t.req_level) best = t.tier_index; });
+    ui.shopTierIdx = best;
+  }
+  const selTier = tiers.find(t => t.tier_index === ui.shopTierIdx) || tiers[0];
+  const tierLocked = lvl < selTier.req_level;
+
+  const chips = tiers.map(t => {
+    const lk = lvl < t.req_level;
+    return `<button class="chip ${t.tier_index === selTier.tier_index ? 'active' : ''}" style="border-color:${t.tier_index === selTier.tier_index ? t.color : ''}" onclick="ui.shopTierIdx=${t.tier_index};render()">${lk ? '🔒 ' : ''}Ур. ${t.req_level}</button>`;
+  }).join('');
+
+  const rarMult = { 1: 1.0, 2: 1.2, 3: 1.45, 4: 1.75, 5: 2.15 };
+  const slotBase = {
+    helmet: [4, 3], shoulders: [45, 24], chest: [70, 36], cloak: [3, 2], gloves: [6, 4], belt: [40, 20], boots: [35, 18],
+    weapon: [12, 7], offhand: [6, 4], amulet: [50, 26], ring1: [1.5, 0.6], ring2: [9, 5], bracelet: [1.2, 0.5], relic: [11, 6]
+  };
+
+  const list = items.map(it => {
+    const curTier = it.tier_index || 0;
+    const isEquipped = curTier === selTier.tier_index;
+    const isPassed = curTier > selTier.tier_index;
+    const [b0, per] = slotBase[it.slot_key] || [10, 5];
+    const enh = it.enhance_level || 0;
+    const rm = rarMult[it.rarity || 1] || 1.0;
+    const newMainRaw = (b0 + enh * per) * selTier.mult * rm * 0.60;
+    const newMain = it.main_stat_type === 'crit' ? +newMainRaw.toFixed(1) : Math.round(newMainRaw);
+    const curRawAt60 = (b0 + enh * per) * (tiers[curTier] ? tiers[curTier].mult : 1) * rm * 0.60;
+    const deltaRaw = newMainRaw - curRawAt60;
+    const delta = it.main_stat_type === 'crit' ? +deltaRaw.toFixed(1) : Math.round(deltaRaw);
+    const meta = EQUIP_STAT_META[it.main_stat_type] || EQUIP_STAT_META.hp;
+    const cost = selTier.cost || { gold: 0, ore: 0, ingots: 0 };
+    const canBuy = !tierLocked && !isEquipped && !isPassed && state.gold >= cost.gold && state.ore >= cost.ore && state.ingots >= cost.ingots;
+    const costHtml = [
+      cost.gold ? `<span class="inline-token">${fmt(cost.gold)} 🪙</span>` : '',
+      cost.ore ? `<span class="inline-token">${fmt(cost.ore)} ⛏️</span>` : '',
+      cost.ingots ? `<span class="inline-token">${cost.ingots} 🟨</span>` : ''
+    ].filter(Boolean).join(' + ');
+
+    let actionHtml = '';
+    if (isEquipped) actionHtml = `<span class="b-lvl">Надето</span>`;
+    else if (isPassed) actionHtml = `<span class="b-lvl max">Пройдено</span>`;
+    else if (tierLocked) actionHtml = `<button class="btn btn-ghost btn-sm" style="margin:0" disabled>Нужен Ур.${selTier.req_level}</button>`;
+    else actionHtml = `<button class="btn btn-sm" ${canBuy ? '' : 'disabled'} onclick="buyEquipTier('${it.slot_key}', ${selTier.req_level})">Купить (${costHtml})</button>`;
+
+    return `
+      <div class="shop-item" style="border-color:${selTier.color}55">
+        <div class="equip-slot" style="width:48px;height:48px;border-color:${selTier.color};cursor:default;flex-shrink:0">
+          <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
+          ${enh ? `<span class="equip-enh">+${enh}</span>` : ''}
+        </div>
+        <div style="flex:1;min-width:0">
+          <div style="font-weight:700;font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.label} · ${selTier.epoch}</div>
+          <div style="font-size:.72rem;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center">
+            ${fmtEquipStat(it.main_stat_type, newMain)}
+            ${delta > 0 ? `<span class="inline-token" style="color:#4ade80;font-weight:700">+${delta}${meta.suf} ${meta.label}</span>` : ''}
+          </div>
+        </div>
+        <div style="flex-shrink:0">${actionHtml}</div>
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="screen-head">
+      <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('equipment/city_equip_shop.webp', 'md')} Лавка снаряжения</b>
+      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button>
+    </div>
+    <div class="local-res-bar">${pill('🪙', state.gold, 'Золото')}${pill('⛏️', state.ore, 'Руда')}${pill('🟨', state.ingots, 'Слитки', 'ingot-pill')}</div>
+    <div class="chips">${chips}</div>
+    <div class="panel" style="padding:8px 10px;border-color:${selTier.color}88">
+      <b style="color:${selTier.color}">${selTier.epoch} · Комплект Ур. ${selTier.req_level}</b>
+      <div class="muted">Заточка (+X) и редкость сохраняются при покупке! Шлифовка сбрасывается до 60%.</div>
+    </div>
+    ${list}`;
+}
+
+async function buyEquipTier(slotKey, reqLevel) {
+  if (!authToken) return toast('Войдите в аккаунт', 'eq_auth');
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/equipment/shop/buy', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ slot_key: slotKey, req_level: reqLevel })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Ошибка покупки', 'eq_buy_err');
+    state.gold = data.gold; state.ore = data.ore; state.ingots = data.ingots;
+    lordEquip = { items: data.items, totals: data.totals, shop_tiers: data.shop_tiers };
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    render();
+    toast(`Куплен ${data.item.name}! Заточка +${data.item.enhance_level} сохранена.`, 'eq_buy_' + slotKey);
+  } catch (e) { toast('Ошибка связи с сервером', 'eq_net'); }
+}
+
+function renderCityForge() {
+  const items = (lordEquip && lordEquip.items) || [];
+  if (!items.length) {
+    if (authToken) fetchEquipment();
+    return `<div class="screen-head"><b>${gIcon('equipment/city_forge.webp', 'md')} Кузница</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div><div class="panel muted">Загрузка кузницы…</div>`;
+  }
+  const isEnh = ui.forgeTab !== 'polish';
+  const list = items.map(it => {
+    const enhMax = it.enhance_level >= 15;
+    const canEnh = !enhMax && state.gold >= it.enhance_cost.gold && state.ore >= it.enhance_cost.ore;
+    const canPol = state.gold >= it.polish_cost.gold && state.ingots >= it.polish_cost.ingots;
+
+    let bodyHtml = '';
+    if (isEnh) {
+      bodyHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <div style="font-size:.74rem">
+            ${fmtEquipStat(it.main_stat_type, it.main_stat_val)} · <span style="color:${it.rarity_color}">${it.rarity_name}</span>
+          </div>
+          ${enhMax
+            ? `<span class="b-lvl max">МАКС +15</span>`
+            : `<button class="btn btn-sm" ${canEnh ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
+        </div>`;
+    } else {
+      if (it.pending) {
+        bodyHtml = `
+          <div class="equip-compare" style="margin:6px 0">
+            <div class="equip-cmp-box">
+              <div class="muted"><b>Текущее: ${it.polish_pct}%</b></div>
+              <div>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</div>
+            </div>
+            <div class="equip-cmp-box new">
+              <div style="color:#7dd3fc"><b>Новое: ${it.pending.polish_pct}%</b></div>
+              <div>${fmtEquipStat(it.pending.bonus_stat_type, it.pending.bonus_stat_val)}</div>
+            </div>
+          </div>
+          <div class="row">
+            <button class="btn btn-sm" onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять</button>
+            <button class="btn btn-ghost btn-sm" style="margin:0" onclick="applyPolishEquip('${it.slot_key}', false)">Оставить</button>
+          </div>`;
+      } else {
+        bodyHtml = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div style="font-size:.74rem">
+              Качество: <b>${it.polish_pct}%</b> · ${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}
+            </div>
+            <button class="btn btn-gold btn-sm" ${canPol ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>
+          </div>`;
+      }
+    }
+
+    return `
+      <div class="panel" style="padding:9px 10px;margin-bottom:7px;border-color:${it.rarity_color}55">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+          <div class="equip-slot" style="width:42px;height:42px;border-color:${it.rarity_color};cursor:default;flex-shrink:0">
+            <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=7" alt="${it.label}">
+            <span class="equip-enh">+${it.enhance_level}</span>
+          </div>
+          <div style="flex:1;min-width:0">
+            <b style="font-size:.82rem">${it.name}</b>
+            <div class="muted" style="font-size:.68rem">${it.label} · Ур.${it.req_level || 1} (${it.epoch_name || 'Кожа следопыта'})</div>
+          </div>
+        </div>
+        ${bodyHtml}
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="screen-head">
+      <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('equipment/city_forge.webp', 'md')} Кузница</b>
+      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button>
+    </div>
+    <div class="local-res-bar">${pill('🪙', state.gold, 'Золото')}${pill('⛏️', state.ore, 'Железная руда')}${pill('🟨', state.ingots, 'Золотые слитки', 'ingot-pill')}</div>
+    <div class="sub-tabs">
+      <button class="sub-tab ${isEnh ? 'active' : ''}" onclick="ui.forgeTab='enhance';render()">Заточка (+0..+15)</button>
+      <button class="sub-tab ${!isEnh ? 'active' : ''}" onclick="ui.forgeTab='polish';render()">Шлифовка (60–100%)</button>
+    </div>
+    ${list}`;
+}
+
+function renderCityBuildings() {
   const maxTier = unlockedUnitTier();
   const bl = ['archers', 'ents'].map(k => {
     const lvl = state.buildings[k], cost = upgradeCost(lvl), wc = upgradeWood(lvl);
@@ -1886,12 +2144,17 @@ function renderCity() {
       <div class="u-body"><div class="u-name">${u.name}</div><div class="u-stats"><span class="inline-token">❤️ ${u.hp}</span> · <span class="inline-token">⚔️ ${u.atk}</span> · <span class="inline-token">🛡️ ${u.armor}</span></div>
       ${unlocked ? `<button class="btn" ${state.gold >= u.gold ? '' : 'disabled'} onclick="recruit('${u.id}')">${c ? 'Дубликат' : 'Нанять'} <span class="inline-token">(${fmt(u.gold)} 🪙)</span></button>` : `<button class="btn btn-ghost" style="margin:0;font-size:.68rem;padding:8px 5px" disabled>${lockReason}</button>`}</div></div>`;
   }).join('');
-  return `<div class="screen-head"><b>Город: Постройки и Найм</b><span class="muted">Тиры Похода: T1–T${maxTier}</span></div>
-    <div class="local-res-bar">${pill('🌲', state.wood, 'Древесина')}${pill('🧪', state.potions.heal, 'Исцеление')}${pill('💣', state.potions.bomb, 'Бомбы')}${pill('🪨', state.potions.skin, 'Каменная кожа')}${pill('⚗️', state.potions.rage, 'Ярость')}</div>
+  return `<div class="screen-head"><b>${gIcon('battle/bld_market.webp', 'md')} Постройки и Найм</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
+    <div class="local-res-bar">${pill('🌲', state.wood, 'Древесина')}${pill('🪙', state.gold, 'Золото')}</div>
     <div class="b-grid">${bl}</div>
-    ${alchemyPanel()}
-    <div class="muted" style="margin-bottom:8px">Побеждай боссов глав в «🐺 Походе» для открытия новых воинов. 🎲 При найме есть шанс сразу выбить <b>🔵 Редкую</b>, <b>🟣 Эпическую</b>, <b>🟡 Легендарную</b> карту или <b>×2–×6 дубликатов</b>!</div>
+    <div class="muted" style="margin-bottom:8px">Побеждай боссов глав в «🐺 Походе» для открытия новых воинов (T1–T${maxTier}). 🎲 При найме есть шанс выбить <b>🔵 Редкую</b>, <b>🟣 Эпическую</b>, <b>🟡 Легендарную</b> карту или <b>×2–×6 дубликатов</b>!</div>
     <div class="chips">${chips}</div><div class="units-grid">${grid}</div>`;
+}
+
+function renderCityAlchemy() {
+  return `<div class="screen-head"><b>${gIcon('resources/potion_health.webp', 'md')} Алхимия</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
+    <div class="local-res-bar">${pill('🧪', state.potions.heal, 'Исцеление')}${pill('💣', state.potions.bomb, 'Бомбы')}${pill('🪨', state.potions.skin, 'Каменная кожа')}${pill('⚗️', state.potions.rage, 'Ярость')}</div>
+    ${alchemyPanel()}`;
 }
 
 /* ---- Встроенный экран карточки юнита (без перекрывающей шапку модалки!) ---- */

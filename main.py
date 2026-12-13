@@ -78,11 +78,18 @@ def init_db() -> None:
                 pending_polish_pct INTEGER,
                 pending_bonus_type TEXT,
                 pending_bonus_val REAL,
+                req_level INTEGER NOT NULL DEFAULT 1,
+                tier_index INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(user_id, slot_key),
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
             """
         )
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(lord_equipment)").fetchall()}
+        if "req_level" not in cols:
+            conn.execute("ALTER TABLE lord_equipment ADD COLUMN req_level INTEGER NOT NULL DEFAULT 1")
+        if "tier_index" not in cols:
+            conn.execute("ALTER TABLE lord_equipment ADD COLUMN tier_index INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS patrol_state (
@@ -190,6 +197,49 @@ class EquipPolishApplyPayload(BaseModel):
     accept: bool = True
 
 
+class EquipShopBuyPayload(BaseModel):
+    slot_key: str
+    req_level: int
+
+
+EQUIP_TIERS = [
+    {"tier_index": 0,  "req_level": 1,   "epoch": "Кожа следопыта",  "color": "#22c55e"},
+    {"tier_index": 1,  "req_level": 10,  "epoch": "Кожа следопыта",  "color": "#22c55e"},
+    {"tier_index": 2,  "req_level": 20,  "epoch": "Кожа следопыта",  "color": "#22c55e"},
+    {"tier_index": 3,  "req_level": 30,  "epoch": "Сталь стража",    "color": "#38bdf8"},
+    {"tier_index": 4,  "req_level": 40,  "epoch": "Сталь стража",    "color": "#38bdf8"},
+    {"tier_index": 5,  "req_level": 50,  "epoch": "Мифрил рощи",     "color": "#a855f7"},
+    {"tier_index": 6,  "req_level": 60,  "epoch": "Мифрил рощи",     "color": "#a855f7"},
+    {"tier_index": 7,  "req_level": 70,  "epoch": "Золото Древних",  "color": "#facc15"},
+    {"tier_index": 8,  "req_level": 80,  "epoch": "Золото Древних",  "color": "#facc15"},
+    {"tier_index": 9,  "req_level": 90,  "epoch": "Сет Бездны",      "color": "#f43f5e"},
+    {"tier_index": 10, "req_level": 100, "epoch": "Сет Бездны",      "color": "#f43f5e"},
+]
+EQUIP_TIER_BY_LVL = {t["req_level"]: t for t in EQUIP_TIERS}
+EQUIP_TIER_BY_IDX = {t["tier_index"]: t for t in EQUIP_TIERS}
+
+
+def equip_tier_mult(tier_idx: int) -> float:
+    return 1.0 + tier_idx * 0.55 + (tier_idx * tier_idx) * 0.08
+
+
+def equip_shop_cost(tier_idx: int) -> dict[str, int]:
+    if tier_idx <= 0:
+        return {"gold": 0, "ore": 0, "ingots": 0}
+    return {
+        "gold": 300 + tier_idx * 550 + (tier_idx * tier_idx) * 180,
+        "ore": 5 + tier_idx * 8,
+        "ingots": 0 if tier_idx < 5 else (tier_idx - 4) * 2,
+    }
+
+
+def equip_item_name(slot: dict[str, Any], tier_idx: int) -> str:
+    if tier_idx <= 0:
+        return slot["starter"]
+    t = EQUIP_TIER_BY_IDX.get(tier_idx, EQUIP_TIERS[0])
+    return f"{slot['label']} ({t['epoch']}, Ур.{t['req_level']})"
+
+
 EQUIP_MAX_ENHANCE = 15
 EQUIP_RARITIES = {
     1: {"name": "Обычная",     "color": "#22c55e", "mult": 1.0},
@@ -256,6 +306,15 @@ def roll_equip_bonus(rarity: int, enh: int) -> tuple[str, float]:
     return btype, val
 
 
+def roll_equip_bonus_tiered(rarity: int, enh: int, tier_idx: int) -> tuple[str, float]:
+    btype, val = roll_equip_bonus(rarity, enh)
+    if btype != "crit":
+        val = float(round(val * (1.0 + tier_idx * 0.25)))
+    else:
+        val = round(val * (1.0 + tier_idx * 0.08), 1)
+    return btype, val
+
+
 def ensure_user_equipment(conn: sqlite3.Connection, user_id: int) -> None:
     existing = {
         r["slot_key"]
@@ -279,7 +338,11 @@ def serialize_equip_item(row: sqlite3.Row) -> dict[str, Any]:
     rar = EQUIP_RARITIES.get(row["rarity"], EQUIP_RARITIES[1])
     enh = int(row["enhance_level"])
     polish = int(row["polish_pct"])
-    raw_base = (slot["base"] + enh * slot["per"]) * rar["mult"] * (polish / 100.0)
+    tier_idx = int(row["tier_index"] or 0)
+    req_lvl = int(row["req_level"] or 1)
+    t_info = EQUIP_TIER_BY_IDX.get(tier_idx, EQUIP_TIERS[0])
+    t_mult = equip_tier_mult(tier_idx)
+    raw_base = (slot["base"] + enh * slot["per"]) * t_mult * rar["mult"] * (polish / 100.0)
     main_val = round(raw_base, 1) if slot["stat"] == "crit" else int(round(raw_base))
     btype = row["bonus_stat_type"]
     bval = round(float(row["bonus_stat_val"]), 1) if btype == "crit" else int(round(float(row["bonus_stat_val"])))
@@ -302,6 +365,10 @@ def serialize_equip_item(row: sqlite3.Row) -> dict[str, Any]:
         "label": slot["label"],
         "emoji": slot["emoji"],
         "name": row["name"],
+        "req_level": req_lvl,
+        "tier_index": tier_idx,
+        "epoch_name": t_info["epoch"],
+        "epoch_color": t_info["color"],
         "rarity": int(row["rarity"]),
         "rarity_name": rar["name"],
         "rarity_color": rar["color"],
@@ -334,7 +401,11 @@ def get_user_equipment_payload(conn: sqlite3.Connection, user_id: int) -> dict[s
             totals["crit_pct"] = round(totals["crit_pct"] + float(bv), 1)
         elif bt in totals:
             totals[bt] += int(bv)
-    return {"items": items, "totals": totals}
+    shop_tiers = [
+        {**t, "mult": round(equip_tier_mult(t["tier_index"]), 2), "cost": equip_shop_cost(t["tier_index"])}
+        for t in EQUIP_TIERS
+    ]
+    return {"items": items, "totals": totals, "shop_tiers": shop_tiers}
 
 
 # ============ ПАТРУЛИРОВАНИЕ И АКТИВНЫЕ ШАХТЫ ============
@@ -812,7 +883,7 @@ async def polish_equipment(payload: EquipSlotPayload, user: sqlite3.Row = Depend
         save_obj["gold"] = cur_gold - cost_gold
         save_obj["ingots"] = cur_ingots - cost_ingots
         pend_pct = random.randint(60, 100)
-        pend_btype, pend_bval = roll_equip_bonus(rar, enh)
+        pend_btype, pend_bval = roll_equip_bonus_tiered(rar, enh, int(row["tier_index"] or 0))
 
         conn.execute(
             """
@@ -878,6 +949,78 @@ async def apply_polish_equipment(payload: EquipPolishApplyPayload, user: sqlite3
 
     item = next((x for x in eq_payload["items"] if x["slot_key"] == payload.slot_key), None)
     return {"ok": True, "accepted": payload.accept, "item": item, **eq_payload, "server_time_ms": utc_now_ms()}
+
+
+@app.post("/api/equipment/shop/buy")
+async def buy_equipment_tier(payload: EquipShopBuyPayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.slot_key not in EQUIP_SLOT_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестный слот экипировки")
+    if payload.req_level not in EQUIP_TIER_BY_LVL:
+        raise HTTPException(status_code=400, detail="Неизвестный тир комплекта")
+
+    tier_info = EQUIP_TIER_BY_LVL[payload.req_level]
+    tier_idx = tier_info["tier_index"]
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or user["lord_level"] or 1))
+    if lord_lvl < payload.req_level:
+        raise HTTPException(status_code=400, detail=f"Требуется {payload.req_level} уровень Лорда")
+
+    with get_db() as conn:
+        ensure_user_equipment(conn, user["id"])
+        row = conn.execute(
+            "SELECT * FROM lord_equipment WHERE user_id = ? AND slot_key = ?",
+            (user["id"], payload.slot_key),
+        ).fetchone()
+        cur_tier = int(row["tier_index"] or 0)
+        if tier_idx <= cur_tier:
+            raise HTTPException(status_code=400, detail="Этот тир уже надет или пройден")
+
+        cost = equip_shop_cost(tier_idx)
+        cur_gold = int(save_obj.get("gold") or 0)
+        cur_ore = int(save_obj.get("ore") or 0)
+        cur_ingots = int(save_obj.get("ingots") or 0)
+        if cur_gold < cost["gold"] or cur_ore < cost["ore"] or cur_ingots < cost["ingots"]:
+            raise HTTPException(status_code=400, detail="Недостаточно ресурсов для покупки комплекта")
+
+        save_obj["gold"] = cur_gold - cost["gold"]
+        save_obj["ore"] = cur_ore - cost["ore"]
+        save_obj["ingots"] = cur_ingots - cost["ingots"]
+
+        slot = EQUIP_SLOT_MAP[payload.slot_key]
+        new_name = equip_item_name(slot, tier_idx)
+        btype, bval = slot["def_bonus"]
+        scaled_bval = float(round(bval * (1.0 + tier_idx * 0.25), 1)) if btype == "crit" else float(round(bval * (1.0 + tier_idx * 0.25)))
+
+        # Сохраняем enhance_level и rarity; сбрасываем шлифовку на 60% и pending
+        conn.execute(
+            """
+            UPDATE lord_equipment
+            SET name = ?, req_level = ?, tier_index = ?,
+                polish_pct = 60, bonus_stat_type = ?, bonus_stat_val = ?,
+                pending_polish_pct = NULL, pending_bonus_type = NULL, pending_bonus_val = NULL
+            WHERE id = ?
+            """,
+            (new_name, payload.req_level, tier_idx, btype, scaled_bval, row["id"]),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        eq_payload = get_user_equipment_payload(conn, user["id"])
+        conn.commit()
+
+    item = next((x for x in eq_payload["items"] if x["slot_key"] == payload.slot_key), None)
+    return {
+        "ok": True,
+        "item": item,
+        **eq_payload,
+        "gold": save_obj["gold"],
+        "ore": save_obj["ore"],
+        "ingots": save_obj["ingots"],
+        "server_time_ms": now_ms,
+    }
 
 
 @app.get("/api/patrol")
