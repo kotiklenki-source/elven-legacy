@@ -10,18 +10,21 @@ body { background: radial-gradient(circle at 50% -10%, #12261f 0%, var(--bg) 55%
 button { font-family: inherit; }
 
 /* ===== HUD (всегда виден сверху) ===== */
-#hud { background: rgba(18,22,32,.97); border: 1px solid var(--border); border-radius: 13px; padding: 9px 10px; margin-bottom: 10px; position: sticky; top: 4px; z-index: 50; backdrop-filter: blur(10px); box-shadow: 0 6px 20px rgba(0,0,0,.45); }
-.hud-top { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
-.lvl-badge { background: linear-gradient(135deg, #059669, #10b981); color: #03140d; font-weight: 800; border-radius: 9px; padding: 5px 8px; font-size: .78rem; white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
-.hud-bars { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#hud { background: rgba(18,22,32,.97); border: 1px solid var(--border); border-radius: 13px; padding: 7px 9px; margin-bottom: 8px; position: sticky; top: 4px; z-index: 50; backdrop-filter: blur(10px); box-shadow: 0 6px 20px rgba(0,0,0,.45); }
+.hud-top { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; flex-wrap: nowrap; }
+.lvl-pill { background: rgba(16,185,129,.22); color: #6ee7b7; border: 1px solid rgba(16,185,129,.45); font-weight: 800; border-radius: 5px; padding: 0 5px; font-size: .64rem; line-height: 1.35; white-space: nowrap; }
+.hud-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.hud-bars { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 @media (max-width: 560px) {
-  .hud-bars { flex: 1 1 100%; order: 3; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .hud-btn.test { margin-left: auto; }
+  .hud-top { flex-wrap: wrap; gap: 4px 6px; }
+  .hud-bars { flex: 1 1 100%; order: 2; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hud-actions { order: 1; margin-left: auto; }
 }
-@media (max-width: 350px) { .hud-bars { grid-template-columns: 1fr; gap: 4px; } }
+@media (max-width: 350px) { .hud-bars { grid-template-columns: 1fr; gap: 3px; } }
 .xp-wrap { min-width: 0; }
-.xp-label { font-size: .64rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; gap: 3px; flex-wrap: wrap; }
+.xp-label { font-size: .63rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; gap: 3px; flex-wrap: nowrap; }
 .xp-label > span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.xp-label .game-icon.sm { width: 16px; height: 16px; }
 .bar { height: 6px; background: #1e293b; border-radius: 4px; overflow: hidden; }
 .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #10b981, #6ee7b7); transition: width .28s; }
 .bar.gold > i { background: linear-gradient(90deg, #d97706, #fbbf24); }
@@ -72,13 +75,17 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .row > * { flex: 1; min-width: 0; }
 
 /* ===== Компактная Цитадель в духе Xaos.mobi ===== */
-.citadel-head { padding: 10px 12px; background: linear-gradient(135deg, rgba(16,185,129,.1), var(--panel) 65%); }
-.lord-banner { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
-.lord-ava { width: 52px; height: 52px; border-radius: 11px; overflow: hidden; border: 2px solid var(--gold); flex-shrink: 0; background: #07090d; }
+.citadel-head { padding: 8px 10px; margin-bottom: 7px; background: linear-gradient(135deg, rgba(16,185,129,.1), var(--panel) 65%); }
+.lord-banner { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.lord-ava { width: 44px; height: 44px; border-radius: 10px; overflow: hidden; border: 2px solid var(--gold); flex-shrink: 0; background: #07090d; }
 .lord-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.lord-stats-inline { font-size: .73rem; color: #cbd5e1; display: flex; flex-wrap: wrap; gap: 6px 10px; margin-top: 2px; }
-.menu-list { display: flex; flex-direction: column; gap: 6px; }
-.menu-row { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; cursor: pointer; transition: background .14s, border-color .14s; }
+.lord-stats-inline { font-size: .68rem; color: #cbd5e1; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; margin-top: 2px; white-space: nowrap; overflow: hidden; }
+.lord-stats-inline > span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.lord-stats-inline .game-icon.sm { width: 16px; height: 16px; }
+.squad-meta { font-size: .7rem; line-height: 1.35; }
+.squad-meta .game-icon.sm { width: 16px; height: 16px; }
+.menu-list { display: flex; flex-direction: column; gap: 5px; }
+.menu-row { display: flex; align-items: center; gap: 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 11px; padding: 7px 10px; cursor: pointer; transition: background .14s, border-color .14s; }
 .menu-row:hover { border-color: #3b4963; }
 .menu-row:active { transform: scale(.992); background: var(--panel2); }
 .menu-row.locked { opacity: .55; }
@@ -95,8 +102,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .m-arr { color: var(--muted); font-size: 1.1rem; font-weight: 700; }
 
 /* Полоски мини-отряда и слоты */
-.squad-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
-.mini { width: 44px; height: 44px; border-radius: 8px; overflow: hidden; border: 1px solid var(--border); background: #07090d; flex-shrink: 0; }
+.squad-strip { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 2px; }
+.mini { width: 36px; height: 36px; border-radius: 7px; overflow: hidden; border: 1px solid var(--border); background: #07090d; flex-shrink: 0; }
 .mini img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .squad-slots { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 8px; }
 .slot { aspect-ratio: 1/1; background: #0a0d14; border: 1px dashed #334155; border-radius: 9px; position: relative; overflow: hidden; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #475569; font-size: .7rem; }
@@ -330,3 +337,6 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .nowrap-pair { white-space: nowrap; display: inline-flex; align-items: center; gap: 2px; }
 .inv-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 8px; }
 .inv-item { background: #0b0f18; border: 1px solid var(--border); border-radius: 10px; padding: 8px; display: flex; align-items: center; gap: 8px; }
+.lvl-btn-2line { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; line-height: 1.15; padding: 5px 6px; }
+.lvl-btn-2line small { font-size: .65rem; font-weight: 600; opacity: .9; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.lvl-btn-2line small .game-icon.sm { width: 14px; height: 14px; }

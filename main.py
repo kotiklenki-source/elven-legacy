@@ -7,9 +7,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -151,12 +152,14 @@ async def no_cache_code_assets(request, call_next):
 
 
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
 
 @app.get("/")
-async def index():
-    return FileResponse(
-        str(BASE_DIR / "templates" / "index.html"),
+async def index(request: Request):
+    return templates.TemplateResponse(
+        request,
+        "index.html",
         headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
     )
 
