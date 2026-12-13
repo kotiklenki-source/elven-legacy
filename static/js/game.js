@@ -1321,10 +1321,24 @@ const ICON_PATHS = {
   frost:    'resources/key_frost.webp',
   infernal: 'resources/key_fire.webp',
   ancient:  'resources/key_light.webp',
-  void:     'resources/key_void.webp'
+  void:     'resources/key_void.webp',
+  attack:   'battle/attack_swords.webp',
+  shield:   'battle/shield_defense.webp',
+  crown:    'resources/lord_crown.webp',
+  lock:     'talents/node_locked.webp',
+  nodekey:  'talents/node_key.webp',
+  chest:    'resources/chest_gold.webp',
+  market:   'battle/bld_market.webp',
+  castle:   'battle/bld_castle.webp',
+  nature:   'talents/rune_nature.webp',
+  bow:      'resources/bow_elven.webp',
+  oak:      'resources/tree_oak.webp',
+  seal:     'battle/ascension_seal.webp',
+  shard:    'resources/rift_shards.webp',
+  supply:   'resources/supply_box.webp'
 };
 function gIcon(rel, size, title) {
-  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}" alt=""${title ? ` title="${title}"` : ''}>`;
+  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=2" alt=""${title ? ` title="${title}"` : ''}>`;
 }
 function ic(name) {
   const path = ICON_PATHS[name];
@@ -1334,8 +1348,11 @@ function ic(name) {
 const EMOJI_ICONS = [
   [/⚡/g, 'energy'], [/🪙/g, 'gold'], [/🟨/g, 'ingot'], [/🌲/g, 'wood'], [/📜/g, 'scroll'], [/⛏\uFE0F?/g, 'ore'],
   [/🧪/g, 'heal'], [/💣/g, 'bomb'], [/🪨/g, 'skin'], [/⚗\uFE0F?/g, 'rage'],
-  [/🗝\uFE0F?/g, 'key'], [/🎖\uFE0F?/g, 'token'], [/🏆/g, 'trophy'],
-  [/❄\uFE0F?/g, 'frost'], [/🔥/g, 'infernal'], [/☀\uFE0F?/g, 'ancient'], [/🔮/g, 'void']
+  [/🗝\uFE0F?/g, 'key'], [/🎖\uFE0F?/g, 'token'], [/🎟\uFE0F?/g, 'token'], [/🏆/g, 'trophy'],
+  [/❄\uFE0F?/g, 'frost'], [/🔥/g, 'infernal'], [/☀\uFE0F?/g, 'ancient'], [/🔮/g, 'void'],
+  [/⚔\uFE0F?/g, 'attack'], [/🛡\uFE0F?/g, 'shield'], [/👑/g, 'crown'], [/🔒/g, 'lock'], [/🔑/g, 'nodekey'],
+  [/🎁/g, 'chest'], [/🏛\uFE0F?/g, 'market'], [/🏰/g, 'castle'], [/🌿/g, 'nature'], [/🐺/g, 'attack'],
+  [/🏹/g, 'bow'], [/🌳/g, 'oak'], [/💾/g, 'seal']
 ];
 function rich(html) {
   EMOJI_ICONS.forEach(([re, n]) => { html = html.replace(re, ic(n)); });
