@@ -130,6 +130,10 @@ class SavePayload(BaseModel):
     total_power: int = 0
 
 
+class AdRewardPayload(BaseModel):
+    reward_type: str = "arena_ticket"
+
+
 app = FastAPI(
     title="Наследие Эльфов — Elven Legacy: Rift Awakening",
     version="1.1.0",
@@ -281,6 +285,45 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
         conn.commit()
 
     return {"ok": True, "server_time_ms": now_ms}
+
+
+@app.post("/api/claim-ad-reward")
+async def claim_ad_reward(payload: AdRewardPayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.reward_type != "arena_ticket":
+        raise HTTPException(status_code=400, detail="Неизвестный тип награды")
+
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+
+    if save_obj.get("ad_ticket_day") != today_utc:
+        save_obj["ad_ticket_day"] = today_utc
+        save_obj["ad_ticket_claims"] = 0
+
+    claims = int(save_obj.get("ad_ticket_claims") or 0)
+    if claims >= 3:
+        raise HTTPException(status_code=429, detail="Дневной лимит бонусных билетов исчерпан (3/3)")
+
+    tickets = int(save_obj.get("arena_tickets") if save_obj.get("arena_tickets") is not None else 5)
+    save_obj["arena_tickets"] = tickets + 1
+    save_obj["ad_ticket_claims"] = claims + 1
+    save_text = json.dumps(save_obj, ensure_ascii=False)
+
+    with get_db() as conn:
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (save_text, now_iso, user["id"]),
+        )
+        conn.commit()
+
+    return {
+        "ok": True,
+        "arena_tickets": save_obj["arena_tickets"],
+        "ad_ticket_claims": save_obj["ad_ticket_claims"],
+        "ad_ticket_day": today_utc,
+        "server_time_ms": now_ms,
+    }
 
 
 if __name__ == "__main__":

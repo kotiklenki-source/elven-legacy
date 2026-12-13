@@ -61,6 +61,11 @@ function defaultState() {
     keys: 5,
     tokens: 0,
     trophies: 0,
+    arena_tickets: 5,
+    arena_ticket_day: '',
+    ad_ticket_claims: 0,
+    ad_ticket_day: '',
+    inventory: { chests: [] },
     potions: { heal: 3, bomb: 2, skin: 2, rage: 2 },
     training: { stamina: 0, hp: 0, atk: 0, armor: 0, crit: 0 },
     profile: { lord_name: '', avatar_id: 'lord_gold', frame_id: 'gold', title_id: 'scout' },
@@ -88,6 +93,12 @@ function normalizeSaveObj(p) {
     s.hunt = Object.assign(defaultState().hunt, p.hunt);
     s.hunt.cleared = Object.assign({}, (p.hunt && p.hunt.cleared) || {});
     s.arena = Object.assign(defaultState().arena, p.arena);
+    s.inventory = Object.assign(defaultState().inventory, p.inventory);
+    if (!Array.isArray(s.inventory.chests)) s.inventory.chests = [];
+    s.arena_tickets = typeof p.arena_tickets === 'number' ? p.arena_tickets : 5;
+    s.arena_ticket_day = p.arena_ticket_day || '';
+    s.ad_ticket_claims = typeof p.ad_ticket_claims === 'number' ? p.ad_ticket_claims : 0;
+    s.ad_ticket_day = p.ad_ticket_day || '';
     s.potions = Object.assign(defaultState().potions, p.potions);
     s.training = Object.assign(defaultState().training, p.training);
     s.profile = Object.assign(defaultState().profile, p.profile);
@@ -202,6 +213,21 @@ function syncEnergy() {
   return state.energy >= maxEn ? 0 : Math.max(1, Math.ceil((stepMs - (now - state.energyTs)) / 1000));
 }
 
+function utcTodayStr() {
+  return new Date(serverNow()).toISOString().slice(0, 10);
+}
+function syncArenaTickets() {
+  if (!state) return;
+  const today = utcTodayStr();
+  if (state.arena_ticket_day !== today) {
+    state.arena_ticket_day = today;
+    if ((state.arena_tickets || 0) < 5) state.arena_tickets = 5;
+  }
+  if (state.ad_ticket_day !== today) {
+    state.ad_ticket_day = today;
+    state.ad_ticket_claims = 0;
+  }
+}
 function spendEnergy(n) {
   syncEnergy();
   if (state.energy < n) {
@@ -620,7 +646,13 @@ function fightCampaign(g) {
   if (!spendEnergy(CAMPAIGN_ENERGY_COST)) return;
   renderHUD();
   const si = stageInfo(g), lord = buildLord(), foe = buildCampaignFoe(g);
-  startBattle(`🐺 Поход ${si.id}: ${foe.name}`, [lord], [[foe]], { mode: 'lord', enemyNoCounter: true }, res => {
+  startBattle(`${gIcon('battle/attack_swords.webp', 'sm')} Поход ${si.id}: ${foe.name}`, [lord], [[foe]], {
+    mode: 'lord',
+    enemyNoCounter: true,
+    onRetry: () => fightCampaign(g),
+    onNext: () => (g + 1 < TOTAL_STAGES && g + 1 <= state.campaign.cleared) ? fightCampaign(g + 1) : null,
+    backTab: 'campaign'
+  }, res => {
     if (res.win) {
       const r = campaignRewards(g), first = g === state.campaign.cleared;
       state.gold += r.gold; state.wood += r.wood; state.ore += r.ore;
@@ -636,11 +668,20 @@ function fightCampaign(g) {
           const uu = UNIT(si.chap.unlockUnitId);
           unlockMsg = `<br>🔓 <b style="color:#fde047">Глава ${si.chap.num} пройдена! Открыта карточка: ${uu.name} (T${uu.tier}) — доступна в Городе!</b>`;
         }
-        chestBtn = `<button class="btn btn-gold" style="margin-top:8px" onclick="openChapterChestModal(${si.ch})">${gIcon(si.chap.chestType.icon, 'sm')} Открыть «${si.chap.chestType.name}»</button>`;
+        const chestId = 'ch_' + Date.now() + '_' + si.ch;
+        state.inventory.chests.push({
+          id: chestId,
+          chIdx: si.ch,
+          name: si.chap.chestType.name,
+          icon: si.chap.chestType.icon,
+          color: si.chap.chestType.color
+        });
+        chestBtn = `<div class="muted" style="margin-top:6px;color:#86efac">✓ ${gIcon(si.chap.chestType.icon, 'sm')} «${si.chap.chestType.name}» добавлен в Инвентарь</div>` +
+          `<button class="btn btn-gold" style="margin-top:6px" onclick="openInventoryChestById('${chestId}')">${gIcon(si.chap.chestType.icon, 'sm')} Открыть сейчас</button>`;
       }
       const drops = rollConsumableDrops(si.boss ? 1.8 : 1);
       addAccountXp(r.xp);
-      return `<div class="result win"><b>🏆 Лорд одержал победу! (Этап ${si.id})</b><br>` +
+      return `<div class="result win"><b>${gIcon('battle/trophy_victory.webp', 'sm')} Лорд одержал победу! (Этап ${si.id})</b><br>` +
         `+${fmt(r.gold)} 🪙 · +${r.xp} XP · +${r.wood} 🌲 · +${r.ore} ⛏️ · <b>+${ingotGain} 🟨</b>` +
         (dupUnit ? `<br>🎴 Выпал дубликат: <b style="color:#d8b4fe">${dupUnit.name} +1</b>` : '') +
         (drops.length ? ` · ${drops.join(' ')}` : '') +
@@ -648,14 +689,28 @@ function fightCampaign(g) {
         chestBtn +
         `</div>`;
     }
-    return `<div class="result lose"><b>💀 Лорд пал в дуэли (${si.id})</b><br>Прокачай Здоровье, Атаку и Защиту в «⚡ Тренировке Лорда» или тактически примени 💣 Огненную бомбу и 🪨 Каменную кожу!</div>`;
+    return `<div class="result lose"><b>💀 Лорд пал в дуэли (${si.id})</b><br>Прокачай Здоровье, Атаку и Защиту в «Тренировке Лорда» или примени 💣 Огненную бомбу и 🪨 Каменную кожу!</div>`;
   });
 }
 
 let activeChest = null;
+function openInventoryChestById(chestId) {
+  const idx = state.inventory.chests.findIndex(x => x.id === chestId);
+  if (idx < 0) return toast('Сундук уже открыт', 'ch_gone');
+  openInventoryChest(idx);
+}
+function openInventoryChest(idx) {
+  const item = state.inventory.chests[idx];
+  if (!item) return;
+  const chap = CAMPAIGN_CHAPTERS[item.chIdx] || CAMPAIGN_CHAPTERS[0];
+  activeChest = { chestId: item.id, chIdx: item.chIdx, chap, opened: false, loot: null };
+  $('battleResultModal').hidden = true;
+  $('chestModal').hidden = false;
+  renderChapterChestModal();
+}
 function openChapterChestModal(chIdx) {
   const chap = CAMPAIGN_CHAPTERS[chIdx] || CAMPAIGN_CHAPTERS[0];
-  activeChest = { chIdx, chap, opened: false, loot: null };
+  activeChest = { chestId: null, chIdx, chap, opened: false, loot: null };
   $('chestModal').hidden = false;
   renderChapterChestModal();
 }
@@ -702,6 +757,9 @@ function claimOpenChapterChest() {
   state.ingots += ingots;
   state.gems += gems;
   const dup = rollDuplicate18();
+  if (activeChest.chestId) {
+    state.inventory.chests = state.inventory.chests.filter(x => x.id !== activeChest.chestId);
+  }
   addAccountXp(xp);
   activeChest.opened = true;
   activeChest.loot = { xp, gold, scrolls, ingots, gems, dup };
@@ -714,7 +772,8 @@ function finishChapterChestModal() {
   activeChest = null;
   if (replay) closeBattle(true);
   ui.chapter = currentCampaignChapter();
-  ui.tab = 'campaign';
+  if (ui.tab !== 'inventory') ui.tab = 'campaign';
+  save(true);
   render();
   window.scrollTo(0, 0);
 }
@@ -769,7 +828,7 @@ function fightHunt(idx) {
   if (!activeSquadIds().length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
   if (!spendEnergy(HUNT_ENERGY_COST)) return;
   renderHUD();
-  startBattle(`🌲 Охота: ${loc.name}`, buildActiveSquad(), [buildHuntWave(idx)], { mode: 'squad' }, res => {
+  startBattle(`${gIcon('resources/tree_pine.webp', 'sm')} Охота: ${loc.name}`, buildActiveSquad(), [buildHuntWave(idx)], { mode: 'squad', onRetry: () => fightHunt(idx), backTab: 'hunt' }, res => {
     if (res.win) {
       const first = !state.hunt.cleared[loc.id];
       state.stats.wins++; state.hunt.cleared[loc.id] = true;
@@ -806,14 +865,12 @@ function blitzHunt(idx, times) {
   }
   const dropStr = Object.keys(sum.drops).map(k => `+${sum.drops[k]} ${k}`).join(' · ');
   ui.huntLootHtml = `
-    <div class="blitz-box">
-      <b>⚡ Сводка Блица ×${times} — ${loc.icon} ${loc.name} (−${cost} ⚡):</b><br>
-      👑 Опыт аккаунта: <b>+${fmt(sum.xp)} XP</b> · 🃏 Опыт карточкам: <b>+${fmt(sum.cardXp)} XP</b>${sum.cardUps ? ` (⬆️ +${sum.cardUps} ур.)` : ''}<br>
-      Добыча: <b>+${fmt(sum.gold)} 🪙</b> · <b>+${sum.scrolls} 📜</b> · +${sum.ore} ⛏️ · +${sum.wood} 🌲
-      ${dropStr ? ` · ${dropStr}` : ''}
-      ${sum.cards.length ? `<br>🎴 Карты/дубликаты: <b style="color:#d8b4fe">${sum.cards.join(', ')}</b>` : ''}
-      ${sum.ingots ? `<br>🌟 <b style="color:#fde047">Редкая находка: +${sum.ingots} 🟨 Золотой слиток!</b>` : ''}
-    </div>`;
+    <b>${gIcon('battle/speed_x2.webp', 'sm')} Блиц ×${times} — ${loc.name} (−${cost} ⚡):</b><br>
+    Опыт Лорда: <b>+${fmt(sum.xp)} XP</b> · Карточкам: <b>+${fmt(sum.cardXp)} XP</b>${sum.cardUps ? ` (+${sum.cardUps} ур.)` : ''}<br>
+    Добыча: <b>+${fmt(sum.gold)} 🪙</b> · <b>+${sum.scrolls} 📜</b> · +${sum.ore} ⛏️ · +${sum.wood} 🌲
+    ${dropStr ? ` · ${dropStr}` : ''}
+    ${sum.cards.length ? `<br>Дубликаты: <b style="color:#d8b4fe">${sum.cards.join(', ')}</b>` : ''}
+    ${sum.ingots ? `<br><b style="color:#fde047">Редкая находка: +${sum.ingots} 🟨!</b>` : ''}`;
   save();
   render();
   toast(`⚡ Блиц ${loc.name}: +${fmt(sum.gold)} 🪙, +${sum.scrolls} 📜${sum.ingots ? `, +${sum.ingots} 🟨!` : ''}`, 'blitz_' + loc.id, times);
@@ -848,10 +905,47 @@ function genOpponents() {
   });
 }
 
+async function claimAdReward(rewardType) {
+  if (rewardType !== 'arena_ticket') return;
+  syncArenaTickets();
+  if ((state.ad_ticket_claims || 0) >= 3) {
+    return toast('Дневной лимит бонусных билетов исчерпан (3/3)', 'ad_lim');
+  }
+  if (authToken) {
+    try {
+      const res = await fetch('/api/claim-ad-reward', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+        body: JSON.stringify({ reward_type: 'arena_ticket' })
+      });
+      const data = await res.json();
+      if (!res.ok) return toast(data.detail || 'Ошибка получения бонуса', 'ad_err');
+      state.arena_tickets = data.arena_tickets;
+      state.ad_ticket_claims = data.ad_ticket_claims;
+      state.ad_ticket_day = data.ad_ticket_day;
+      syncServerTime(data.server_time_ms);
+      save(); render();
+      toast(`🎟️ Получен +1 Билет Арены (осталось ${3 - state.ad_ticket_claims}/3 сегодня)`, 'ad_ok', 1);
+      return;
+    } catch (e) {
+      return toast('Нет связи с сервером', 'ad_net');
+    }
+  }
+  state.arena_tickets = (state.arena_tickets || 0) + 1;
+  state.ad_ticket_claims = (state.ad_ticket_claims || 0) + 1;
+  save(); render();
+  toast(`🎟️ Получен +1 Билет Арены (осталось ${3 - state.ad_ticket_claims}/3 сегодня)`, 'ad_ok', 1);
+}
+
 function fightArena(i) {
+  syncArenaTickets();
   if (!activeSquadIds().length) return toast('Собери отряд во вкладке «Армия»!', 'no_squad');
+  if ((state.arena_tickets || 0) < 1) return toast('Нет Билетов Арены! Возьмите бонус дня или ждите новых суток UTC.', 'no_tkt');
+  state.arena_tickets--;
+  save(true);
+  renderHUD();
   const opp = state.arena.opponents[i], kind = ARENA_KINDS[opp.kind];
-  startBattle(`⚔️ Арена: ${opp.name} (${kind.label})`, buildActiveSquad(), [buildEnemySquad(opp.units)], { mode: 'squad' }, res => {
+  startBattle(`${gIcon('battle/bld_arena.webp', 'sm')} Арена: ${opp.name} (${kind.label})`, buildActiveSquad(), [buildEnemySquad(opp.units)], { mode: 'squad', backTab: 'arena' }, res => {
     const before = leagueOf(state.trophies).name;
     let html;
     if (res.win) {
@@ -878,7 +972,7 @@ function fightRift(key) {
   state.keys--;
   const target = Math.max(300, squadPower()) * lv.power;
   renderHUD();
-  startBattle(`🌀 ${rift.title} — ${lv.name}`, buildActiveSquad(), [buildEnemySquad(genEnemySquad(target, () => key))], { mode: 'squad', enemyNoCounter: true }, res => {
+  startBattle(`${gIcon('resources/rift_portal.webp', 'sm')} ${rift.title} — ${lv.name}`, buildActiveSquad(), [buildEnemySquad(genEnemySquad(target, () => key))], { mode: 'squad', enemyNoCounter: true, onRetry: () => fightRift(key), backTab: 'rifts' }, res => {
     if (res.win) {
       const c = rndInt(lv.contracts[0], lv.contracts[1]);
       const wd = 35 * (ui.riftLevel[key] + 1);
@@ -1384,7 +1478,9 @@ function renderCitadel() {
               <div class="muted" style="font-size:.66rem">${ttl.name} · <span style="color:#86efac">Профиль ›</span></div>
             </div>
             <div style="display:flex;align-items:center;gap:5px" onclick="event.stopPropagation()">
-              <span class="b-lvl">Мощь: ${fmt(lordPower())}</span>
+              <button class="hud-btn" style="display:inline-flex;align-items:center;gap:4px;position:relative" onclick="go('inventory')" title="Инвентарь (Рюкзак)">
+                ${gIcon('resources/loot_bag.webp', 'sm')} Инв.${state.inventory.chests.length ? `<span class="m-badge" style="margin-left:2px">${state.inventory.chests.length}</span>` : ''}
+              </button>
               <button class="hud-btn" onclick="logout()" title="Выйти из аккаунта">Выйти</button>
             </div>
           </div>
@@ -1514,9 +1610,10 @@ function renderCampaign() {
       : '';
     stages += `
       <div class="stage ${si.boss ? 'boss' : ''} ${locked ? 'locked' : ''}" style="${isCurrent ? 'border-color:#10b981;box-shadow:0 0 0 1px #10b98166' : ''}">
-        <div class="foe-ava" style="border-color:${ELEMENTS[si.foe.el].color}">
+        <div class="foe-ava rar-${si.foe.rank || 1}">
           ${img(si.foe.file, si.foe.el, si.foe.cls)}
           <span class="badge b-tl">${si.id}</span>
+          <span class="badge b-br" style="color:${ELEMENTS[si.foe.el].color}">T${si.foe.tier || 1}</span>
         </div>
         <div class="info">
           <b>${done ? '✅ ' : (si.boss ? '👹 ' : '🐺 ')}${si.foe.name}</b> ${bossTag}<br>
@@ -1544,53 +1641,82 @@ function renderHunt() {
     const cleared = !!state.hunt.cleared[loc.id];
     const rec = huntRecPower(idx);
     const col = my >= rec ? '#86efac' : (my >= rec * 0.7 ? '#fde68a' : '#fca5a5');
+    const blitzBtns = [1, 3, 5, 10].map(m => {
+      const enCost = HUNT_ENERGY_COST * m;
+      const can = unlocked && cleared && state.energy >= enCost;
+      return `<button class="btn btn-gold" ${can ? '' : 'disabled'} onclick="blitzHunt(${idx}, ${m})">Блиц ×${m}</button>`;
+    }).join('');
     return `
-      <div class="stage ${unlocked ? '' : 'locked'}">
-        <div class="sid" style="font-size:1.55rem;min-width:44px;text-align:center">${loc.icon}</div>
-        <div class="info">
-          <b>${loc.name}</b> ${cleared ? '<span style="color:#86efac">✓ Блиц открыт</span>' : ''}<br>
-          ${unlocked ? `Рек. мощь отряда: <b style="color:${col}">${fmt(rec)}</b> (у тебя ${fmt(my)})` : `<b style="color:#fca5a5">🔒 Откроется на ${loc.reqLvl} ур. аккаунта</b>`}<br>
-          Добыча: 🪙 ${loc.gold[0]}–${loc.gold[1]} · +${loc.xp} XP · 📜 ${loc.scrolls[0]}–${loc.scrolls[1]} · зелья/бомбы · шанс 🟨 (${Math.round(loc.ingotChance * 100)}%)
+      <div class="panel ${unlocked ? '' : 'locked'}" style="${unlocked ? '' : 'opacity:.5'}">
+        <div class="stage" style="padding:0;border:none;background:none;margin-bottom:0">
+          <div class="sid" style="min-width:40px;text-align:center">${gIcon(idx === 0 ? 'resources/tree_pine.webp' : (idx === 1 ? 'battle/attack_swords.webp' : (idx === 2 ? 'resources/tree_oak.webp' : 'resources/rift_shards.webp')), 'lg')}</div>
+          <div class="info">
+            <b>${loc.name}</b> ${cleared ? '<span style="color:#86efac">✓ Блиц</span>' : ''}<br>
+            ${unlocked ? `Рек. мощь: <b style="color:${col}">${fmt(rec)}</b> (у тебя ${fmt(my)})` : `<b style="color:#fca5a5">🔒 Откроется на ${loc.reqLvl} ур.</b>`}<br>
+            Добыча: 🪙 ${loc.gold[0]}–${loc.gold[1]} · +${loc.xp} XP · 📜 ${loc.scrolls[0]}–${loc.scrolls[1]} · шанс 18% 🃏
+          </div>
+          <div class="acts" style="min-width:96px">
+            <button class="btn btn-sm" ${unlocked ? '' : 'disabled'} onclick="fightHunt(${idx})">Охота (${HUNT_ENERGY_COST} ⚡)</button>
+          </div>
         </div>
-        <div class="acts">
-          <button class="btn btn-sm" ${unlocked ? '' : 'disabled'} onclick="fightHunt(${idx})">⚔️ Охота (${HUNT_ENERGY_COST} ⚡)</button>
-          ${unlocked && cleared ? `
-            <button class="btn btn-sm btn-gold" onclick="blitzHunt(${idx}, 1)">⚡ Блиц x1 (10 ⚡)</button>
-            <button class="btn btn-sm btn-gold" onclick="blitzHunt(${idx}, 3)">⚡ Блиц x3 (30 ⚡)</button>
-          ` : ''}
-        </div>
+        ${unlocked && cleared ? `<div class="blitz-row">${blitzBtns}</div>` : ''}
       </div>`;
   }).join('');
 
   return `
-    <div class="screen-head"><b>🌲 Охота (5 на 5 / Блиц) · Отряд ${fmt(my)}</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
-    <div class="panel muted">
-      Сражайся отрядом 5 на 5 против лесных тварей с выбором цели 🎯 и зельями. После первой победы в локации открывается мгновенный <b>⚡ Блиц x1 / x3</b>!
-    </div>
-    ${ui.huntLootHtml}
+    <div class="screen-head"><b>${gIcon('resources/tree_pine.webp', 'md')} Охота (5 на 5 / Блиц) · ${fmt(my)}</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    <div class="hunt-loot-fixed">${ui.huntLootHtml || '<span class="muted">Здесь появится сводка добычи после Блица или боя в Охоте. Кнопки Блица ×1 / ×3 / ×5 / ×10 открываются после первой победы в локации.</span>'}</div>
     ${rows}`;
 }
 
 function renderArena() {
+  syncArenaTickets();
   if (!state.arena.opponents) genOpponents();
   const lg = leagueOf(state.trophies), idx = LEAGUES.indexOf(lg), nx = LEAGUES[idx + 1];
   const prog = nx ? bar(state.trophies - lg.min, nx.min - lg.min, 'gold') : bar(1, 1, 'gold');
+  const tickets = state.arena_tickets || 0;
+  const adLeft = Math.max(0, 3 - (state.ad_ticket_claims || 0));
+  const myPow = squadPower();
+
   const opps = state.arena.opponents.map((o, i) => {
     const k = ARENA_KINDS[o.kind], ol = leagueOf(o.rating);
     return `<div class="panel" style="border-color:${k.color}66">
-      <div class="b-head"><span style="color:${k.color}">${k.label}</span><span>${ol.emoji} ${o.rating} 🏆</span></div>
+      <div class="b-head"><span style="color:${k.color}">${k.label}</span><span>${gIcon(ol.icon, 'sm')} ${o.rating} 🏆</span></div>
       <div><b>${o.name}</b> <span class="muted">· сила ${fmt(o.power)}</span></div>
       <div class="squad-strip">${o.units.map(x => `<div class="mini" style="border-color:${ELEMENTS[x.el].color}">${img(UNIT(x.id).file, x.el, UNIT(x.id).cls)}</div>`).join('')}</div>
       <div class="muted" style="margin-bottom:8px">Победа: +${k.win} 🏆, +${k.tokens} 🎖️, <b>+${k.ingots} 🟨</b> · Поражение: −${k.lose} 🏆</div>
-      <button class="btn btn-red" onclick="fightArena(${i})">⚔️ Вызвать на бой</button></div>`;
+      <button class="btn btn-red" ${tickets < 1 ? 'disabled' : ''} onclick="fightArena(${i})">${gIcon('battle/attack_swords.webp', 'sm')} Вызвать на бой (1 🎖️)</button></div>`;
   }).join('');
-  return `<div class="screen-head"><b>⚔️ Арена (Лига 5 на 5)</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
-    <div class="local-res-bar">${pill('🎖️', state.tokens, 'Медали Арены')}${pill('⚗️', state.potions.rage, 'Эликсир ярости')}${pill('🧪', state.potions.heal, 'Зелье исцеления')}</div>
-    <div class="panel"><div class="b-head"><span style="color:${lg.color}">${lg.emoji} Лига: ${lg.name}</span><span>${state.trophies} 🏆</span></div>${prog}
-      <div class="muted" style="margin:4px 0 8px">${nx ? `До лиги «${nx.name}»: ${nx.min - state.trophies} 🏆` : 'Максимальная лига!'} · Побед ${state.arena.wins} / Поражений ${state.arena.losses}</div>
+
+  return `<div class="screen-head"><b>${gIcon('battle/bld_arena.webp', 'md')} Арена (Лига 5 на 5)</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    <div class="local-res-bar">
+      ${pill('🎖️', tickets, 'Билеты Арены (5 бесплатных в сутки по UTC)')}
+      ${pill('🏆', state.tokens, 'Медали Арены')}
+      ${pill('⚗️', state.potions.rage, 'Эликсир ярости')}
+      ${pill('🧪', state.potions.heal, 'Зелье исцеления')}
+    </div>
+    <div class="panel">
+      <div class="b-head">
+        <span style="color:${lg.color};display:inline-flex;align-items:center;gap:5px">${gIcon(lg.icon, 'md')} Лига: ${lg.name}</span>
+        <span>${state.trophies} 🏆</span>
+      </div>
+      ${prog}
+      <div class="muted" style="margin:5px 0 8px">
+        Твоя сила: <b style="color:#fff">${fmt(myPow)}</b> · Билеты: <b style="color:#fde047">${tickets}</b> · Медали: <b>${state.tokens}</b><br>
+        ${nx ? `До лиги «${nx.name}»: ${nx.min - state.trophies} 🏆` : 'Максимальная лига!'} · Побед ${state.arena.wins} / Поражений ${state.arena.losses}
+      </div>
       <div class="squad-strip">${squadStrip()}</div>
-      <div class="row"><button class="btn btn-ghost btn-sm" style="margin:0" onclick="regenOpponents()">🔄 Новые соперники</button>
-      <button class="btn btn-gold btn-sm" ${state.tokens < 10 ? 'disabled' : ''} onclick="exchangeTokens()">10 🎖️ → 6 ⛏️ + 3 📜 + 1 🟨</button></div></div>
+      <div class="row" style="margin-bottom:6px">
+        <button class="btn btn-ghost btn-sm" style="margin:0" onclick="regenOpponents()">🔄 Новые соперники</button>
+        <button class="btn btn-sm" ${adLeft <= 0 ? 'disabled' : ''} onclick="claimAdReward('arena_ticket')">+1 билет (бонус дня, ${adLeft}/3)</button>
+      </div>
+      <button class="btn btn-gold exchange-btn" ${state.tokens < 10 ? 'disabled' : ''} onclick="exchangeTokens()">
+        <b>Обмен медалей</b>
+        <span class="exchange-pairs">
+          <span class="nowrap-pair">10 🎖️</span> → <span class="nowrap-pair">6 ⛏️</span> + <span class="nowrap-pair">3 📜</span> + <span class="nowrap-pair">1 🟨</span>
+        </span>
+      </button>
+    </div>
     <div class="opp-grid">${opps}</div>`;
 }
 
@@ -1814,6 +1940,51 @@ function renderArmy() {
     <div class="chips">${chips}</div><div class="units-grid">${grid}</div>`;
 }
 
+function renderInventory() {
+  const chests = state.inventory.chests || [];
+  const chestsHtml = chests.length
+    ? chests.map((ch, i) => `
+      <div class="panel" style="border-color:${ch.color}88;display:flex;align-items:center;gap:10px;margin-bottom:6px">
+        ${gIcon(ch.icon, 'lg')}
+        <div style="flex:1;min-width:0">
+          <b>${ch.name}</b>
+          <div class="muted">Трофей Главы ${ch.chIdx + 1}</div>
+        </div>
+        <button class="btn btn-gold btn-sm" onclick="openInventoryChest(${i})">Открыть</button>
+      </div>`).join('')
+    : '<div class="muted">Сундуков пока нет — побеждайте боссов 10-го этапа в Походе!</div>';
+
+  return `
+    <div class="screen-head"><b>${gIcon('resources/loot_bag.webp', 'md')} Инвентарь (Рюкзак)</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    <div class="panel">
+      <div class="b-head"><span>Сундуки и Ящики (${chests.length})</span></div>
+      ${chestsHtml}
+    </div>
+    <div class="panel">
+      <div class="b-head"><span>Ключи и Билеты</span></div>
+      <div class="inv-grid">
+        <div class="inv-item">${gIcon('resources/golden_key.webp', 'md')}<div><b>${state.keys}</b><div class="muted">Ключи Разлома</div></div></div>
+        <div class="inv-item">${gIcon('battle/arena_ticket.webp', 'md')}<div><b>${state.arena_tickets || 0}</b><div class="muted">Билеты Арены</div></div></div>
+        <div class="inv-item">${gIcon('resources/key_frost.webp', 'md')}<div><b>${state.contracts.frost}</b><div class="muted">Контр. Льда</div></div></div>
+        <div class="inv-item">${gIcon('resources/key_fire.webp', 'md')}<div><b>${state.contracts.infernal}</b><div class="muted">Контр. Огня</div></div></div>
+        <div class="inv-item">${gIcon('resources/key_light.webp', 'md')}<div><b>${state.contracts.ancient}</b><div class="muted">Контр. Света</div></div></div>
+        <div class="inv-item">${gIcon('resources/key_void.webp', 'md')}<div><b>${state.contracts.void}</b><div class="muted">Контр. Тьмы</div></div></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="b-head"><span>Расходники и Ресурсы</span></div>
+      <div class="inv-grid">
+        <div class="inv-item">${gIcon('resources/potion_health.webp', 'md')}<div><b>${state.potions.heal}</b><div class="muted">Исцеление</div></div></div>
+        <div class="inv-item">${gIcon('talents/skill_fireball.webp', 'md')}<div><b>${state.potions.bomb}</b><div class="muted">Огн. бомбы</div></div></div>
+        <div class="inv-item">${gIcon('battle/shield_defense.webp', 'md')}<div><b>${state.potions.skin}</b><div class="muted">Кам. кожа</div></div></div>
+        <div class="inv-item">${gIcon('resources/potion_mana.webp', 'md')}<div><b>${state.potions.rage}</b><div class="muted">Ярость</div></div></div>
+        <div class="inv-item">${gIcon('resources/scroll_exp.webp', 'md')}<div><b>${state.scrolls}</b><div class="muted">Свитки опыта</div></div></div>
+        <div class="inv-item">${gIcon('resources/ore_iron.webp', 'md')}<div><b>${state.ore}</b><div class="muted">Руда ламинир.</div></div></div>
+        <div class="inv-item">${gIcon('resources/tree_pine.webp', 'md')}<div><b>${state.wood}</b><div class="muted">Древесина</div></div></div>
+      </div>
+    </div>`;
+}
+
 function renderHero() {
   const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
   const profBar = `
@@ -1907,8 +2078,9 @@ function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin) {
   if (isLordDuel) {
     const pct = clamp(hp / f.maxHp * 100, 0, 100);
     const buff = ally && stoneSkin > 0 ? `<div class="buff-tag">🪨 Каменная кожа −50%</div>` : '';
+    const lordCls = ally ? `lord-ava lframe-${lordFrameObj().id}` : `rar-${f.rarityRank || 1}`;
     return `<div class="fighter ${dead ? 'dead' : ''}" style="border-color:${f.color}88">
-      <div class="mini" style="border-color:${f.color}">${img(f.file, f.element, f.cls)}</div>
+      <div class="mini ${lordCls}" style="${ally ? '' : 'border-color:' + f.color}">${img(f.file, f.element, f.cls)}</div>
       <div class="f-info">
         <div class="f-name" style="color:${f.color}" title="${f.name}">${f.name}</div>
         <div class="duel-hp-bar ${ally ? '' : 'enemy'}">
@@ -2029,17 +2201,46 @@ function toggleAuto() {
   renderControls();
 }
 
+function battleResultNext() {
+  const B = replay;
+  $('battleResultModal').hidden = true;
+  if (!B) return;
+  const fn = B.win ? B.opts.onNext : B.opts.onRetry;
+  if (typeof fn === 'function') {
+    closeBattle(true);
+    fn();
+  } else {
+    closeBattle(true);
+  }
+}
+function battleResultBack() {
+  const B = replay;
+  $('battleResultModal').hidden = true;
+  const backTab = (B && B.opts && B.opts.backTab) || ui.tab;
+  closeBattle(true);
+  ui.tab = backTab;
+  render();
+}
 function finishBattle(win) {
   const B = replay; if (!B || B.done) return;
-  B.done = true; B.busy = false;
+  B.done = true; B.busy = false; B.win = win;
   clearTimeout(B.tickTimer); clearTimeout(B.autoTimer);
   const html = B.onEnd({ win, survivors: alive(B.allies).length });
   save(true);
   renderHUD();
   renderBattle();
-  $('battleSummary').innerHTML = rich(html + `<button class="btn btn-ghost" onclick="closeBattle(true)">← Вернуться в раздел</button>`);
   renderControls();
-  $('battleSummary').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  const hasNext = win && typeof B.opts.onNext === 'function';
+  const hasRetry = !win && typeof B.opts.onRetry === 'function';
+  const leftBtn = hasNext
+    ? `<button class="btn" onclick="battleResultNext()">Следующий бой ›</button>`
+    : (hasRetry ? `<button class="btn btn-red" onclick="battleResultNext()">Повторить бой</button>` : '');
+  $('battleResultBox').innerHTML = rich(html + `
+    <div class="row" style="margin-top:8px">
+      ${leftBtn}
+      <button class="btn btn-ghost" style="margin:0" onclick="battleResultBack()">${B.mode === 'lord' ? 'К главам' : 'Назад'}</button>
+    </div>`);
+  $('battleResultModal').hidden = false;
 }
 
 function renderControls() {
@@ -2138,6 +2339,7 @@ function closeBattle(force) {
   }
   if (replay) { clearTimeout(replay.tickTimer); clearTimeout(replay.autoTimer); }
   replay = null;
+  $('battleResultModal').hidden = true;
   $('battleScreen').hidden = true;
   $('view').hidden = false;
   render();
@@ -2163,6 +2365,7 @@ function render() {
     training: renderHero,
     army: renderHero,
     city: renderCity,
+    inventory: renderInventory,
     clans: renderClans
   };
   $('view').innerHTML = rich((views[ui.tab] || renderCitadel)());
@@ -2260,7 +2463,22 @@ function renderProfileModal() {
       <span>⚔️ Побед в боях: <b>${state.stats.wins || 0}</b></span>
       <span>🏆 Кубки Арены: <b>${state.trophies}</b></span>
     </div>
+    <div class="sticky-save-bar">
+      <button type="button" class="btn" onclick="saveProfileAndClose()">💾 Сохранить и закрыть</button>
+    </div>
   `);
+}
+function saveProfileAndClose() {
+  const inp = $('profNameInput');
+  if (inp) {
+    const val = inp.value.trim();
+    if (val.length < 3 || val.length > 20) return toast('Имя Лорда должно быть от 3 до 20 символов', 'prof_err');
+    state.profile.lord_name = val;
+  }
+  save(true);
+  closeProfileModal();
+  render();
+  toast('Профиль сохранён', 'prof_saved');
 }
 
 /* ============ ВХОД И РЕГИСТРАЦИЯ ============ */
