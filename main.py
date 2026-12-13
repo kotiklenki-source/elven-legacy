@@ -83,6 +83,31 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS patrol_state (
+                user_id INTEGER PRIMARY KEY,
+                last_claim_ts INTEGER NOT NULL,
+                quick_runs_today INTEGER NOT NULL DEFAULT 0,
+                last_quick_date TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_mines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                mine_key TEXT NOT NULL,
+                level INTEGER NOT NULL DEFAULT 1,
+                last_claim_ts INTEGER NOT NULL,
+                boost_until_ts INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, mine_key),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
         conn.commit()
 
 
@@ -312,6 +337,180 @@ def get_user_equipment_payload(conn: sqlite3.Connection, user_id: int) -> dict[s
     return {"items": items, "totals": totals}
 
 
+# ============ ПАТРУЛИРОВАНИЕ И АКТИВНЫЕ ШАХТЫ ============
+PATROL_CAP_SEC = 12 * 3600
+PATROL_MIN_CLAIM_SEC = 5 * 60
+PATROL_QUICK_MAX_DAILY = 5
+PATROL_QUICK_ENERGY_COST = 20
+PATROL_QUICK_HOURS = 2
+
+MINE_MAX_LEVEL = 35
+MINE_BOOST_ENERGY_COST = 15
+MINE_BOOST_DURATION_MS = 2 * 3600 * 1000
+MINE_DEFS = [
+    {"key": "gold_mine",   "name": "Золотой прииск",    "emoji": "🪙", "res": "gold", "res_label": "Золото",       "base_hr": 160.0, "per_lvl_hr": 55.0, "req_ch": 0, "req_lvl": 1},
+    {"key": "iron_mine",   "name": "Железная жила",     "emoji": "⛏️", "res": "ore",  "res_label": "Железная руда","base_hr": 4.0,   "per_lvl_hr": 1.6,  "req_ch": 0, "req_lvl": 1},
+    {"key": "timber_camp", "name": "Лесопилка рощи",    "emoji": "🪵", "res": "wood", "res_label": "Древесина",    "base_hr": 45.0,  "per_lvl_hr": 18.0, "req_ch": 0, "req_lvl": 1},
+    {"key": "gem_quarry",  "name": "Кристальный карьер","emoji": "💎", "res": "gems", "res_label": "Самоцветы",    "base_hr": 2.0,   "per_lvl_hr": 0.65, "req_ch": 5, "req_lvl": 15},
+]
+MINE_DEF_MAP = {m["key"]: m for m in MINE_DEFS}
+
+
+class MineActionPayload(BaseModel):
+    mine_key: str = "all"
+
+
+def _progress_from_save(save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> tuple[int, int]:
+    s = save_obj or {}
+    lvl = max(1, int((s.get("player") or {}).get("level") or user_lord_lvl or 1))
+    cleared = int((s.get("campaign") or {}).get("cleared") or 0)
+    chapters = cleared // 10
+    return lvl, chapters
+
+
+def patrol_hourly_rates(lord_lvl: int, chapters: int) -> dict[str, int]:
+    return {
+        "gold": 120 + lord_lvl * 18 + chapters * 45,
+        "xp": 30 + lord_lvl * 6 + chapters * 14,
+        "ore": 3 + chapters + lord_lvl // 4,
+        "scrolls": 2 + chapters // 2 + lord_lvl // 8,
+    }
+
+
+def ensure_patrol_state(conn: sqlite3.Connection, user_id: int, now_ms: int) -> sqlite3.Row:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    row = conn.execute("SELECT * FROM patrol_state WHERE user_id = ?", (user_id,)).fetchone()
+    if not row:
+        conn.execute(
+            "INSERT INTO patrol_state (user_id, last_claim_ts, quick_runs_today, last_quick_date) VALUES (?, ?, 0, ?)",
+            (user_id, now_ms, today),
+        )
+        row = conn.execute("SELECT * FROM patrol_state WHERE user_id = ?", (user_id,)).fetchone()
+    elif row["last_quick_date"] != today:
+        conn.execute(
+            "UPDATE patrol_state SET quick_runs_today = 0, last_quick_date = ? WHERE user_id = ?",
+            (today, user_id),
+        )
+        row = conn.execute("SELECT * FROM patrol_state WHERE user_id = ?", (user_id,)).fetchone()
+    return row
+
+
+def get_patrol_payload(conn: sqlite3.Connection, user_id: int, save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> dict[str, Any]:
+    now_ms = utc_now_ms()
+    row = ensure_patrol_state(conn, user_id, now_ms)
+    lord_lvl, chapters = _progress_from_save(save_obj, user_lord_lvl)
+    rates = patrol_hourly_rates(lord_lvl, chapters)
+    elapsed_sec = min(PATROL_CAP_SEC, max(0, (now_ms - int(row["last_claim_ts"])) // 1000))
+    hours = elapsed_sec / 3600.0
+    pending = {k: int(v * hours) for k, v in rates.items()}
+    can_claim = elapsed_sec >= PATROL_MIN_CLAIM_SEC and any(val > 0 for val in pending.values())
+    return {
+        "last_claim_ts": int(row["last_claim_ts"]),
+        "elapsed_sec": int(elapsed_sec),
+        "cap_sec": PATROL_CAP_SEC,
+        "min_claim_sec": PATROL_MIN_CLAIM_SEC,
+        "rates": rates,
+        "pending": pending,
+        "can_claim": can_claim,
+        "quick_runs_today": int(row["quick_runs_today"]),
+        "quick_max_daily": PATROL_QUICK_MAX_DAILY,
+        "quick_energy_cost": PATROL_QUICK_ENERGY_COST,
+        "quick_hours": PATROL_QUICK_HOURS,
+        "server_time_ms": now_ms,
+    }
+
+
+def ensure_user_mines(conn: sqlite3.Connection, user_id: int, now_ms: int) -> None:
+    existing = {
+        r["mine_key"]
+        for r in conn.execute("SELECT mine_key FROM user_mines WHERE user_id = ?", (user_id,)).fetchall()
+    }
+    for m in MINE_DEFS:
+        if m["key"] not in existing:
+            conn.execute(
+                "INSERT INTO user_mines (user_id, mine_key, level, last_claim_ts, boost_until_ts) VALUES (?, ?, 1, ?, 0)",
+                (user_id, m["key"], now_ms),
+            )
+
+
+def mine_upgrade_cost(mdef: dict[str, Any], lvl: int) -> dict[str, int]:
+    gold = 220 + lvl * 140 + (lvl * lvl) * 20
+    if mdef["key"] == "timber_camp":
+        return {"gold": gold, "ore": 4 + lvl * 3, "wood": 0}
+    return {"gold": gold, "wood": 40 + lvl * 25, "ore": 0}
+
+
+def serialize_mine(row: sqlite3.Row, lord_lvl: int, chapters: int, now_ms: int) -> dict[str, Any]:
+    mdef = MINE_DEF_MAP[row["mine_key"]]
+    lvl = int(row["level"])
+    unlocked = (chapters >= mdef["req_ch"]) or (lord_lvl >= mdef["req_lvl"])
+    rate_hr = round(mdef["base_hr"] + (lvl - 1) * mdef["per_lvl_hr"], 2)
+    cap_hours = 8.0 + (lvl - 1) * 0.5
+    cap_amount = max(1, int(round(rate_hr * cap_hours)))
+
+    last_ts = int(row["last_claim_ts"])
+    boost_until = int(row["boost_until_ts"] or 0)
+    boost_active = boost_until > now_ms
+
+    if not unlocked:
+        accumulated = 0
+        fill_pct = 0
+    else:
+        total_ms = max(0, now_ms - last_ts)
+        boost_ms = max(0, min(now_ms, boost_until) - last_ts) if boost_until > last_ts else 0
+        eff_hours = (total_ms + boost_ms) / 3600000.0
+        accumulated = min(cap_amount, int(rate_hr * eff_hours))
+        fill_pct = min(100, int(round((accumulated / cap_amount) * 100))) if cap_amount > 0 else 0
+
+    bonus_ingots = 0
+    if unlocked and mdef["key"] == "gem_quarry":
+        eff_h_raw = (max(0, now_ms - last_ts) + (max(0, min(now_ms, boost_until) - last_ts) if boost_until > last_ts else 0)) / 3600000.0
+        bonus_ingots = min(3, int(eff_h_raw // 4))
+
+    return {
+        "mine_key": mdef["key"],
+        "name": mdef["name"],
+        "emoji": mdef["emoji"],
+        "res": mdef["res"],
+        "res_label": mdef["res_label"],
+        "level": lvl,
+        "max_level": MINE_MAX_LEVEL,
+        "unlocked": unlocked,
+        "req_ch": mdef["req_ch"],
+        "req_lvl": mdef["req_lvl"],
+        "rate_hr": rate_hr,
+        "cap_hours": cap_hours,
+        "cap_amount": cap_amount,
+        "accumulated": accumulated,
+        "bonus_ingots": bonus_ingots,
+        "fill_pct": fill_pct,
+        "last_claim_ts": last_ts,
+        "boost_until_ts": boost_until,
+        "boost_active": boost_active,
+        "boost_left_sec": max(0, (boost_until - now_ms) // 1000) if boost_active else 0,
+        "upgrade_cost": mine_upgrade_cost(mdef, lvl) if lvl < MINE_MAX_LEVEL else {"gold": 0, "wood": 0, "ore": 0},
+    }
+
+
+def get_mines_payload(conn: sqlite3.Connection, user_id: int, save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> dict[str, Any]:
+    now_ms = utc_now_ms()
+    ensure_user_mines(conn, user_id, now_ms)
+    lord_lvl, chapters = _progress_from_save(save_obj, user_lord_lvl)
+    rows = conn.execute("SELECT * FROM user_mines WHERE user_id = ?", (user_id,)).fetchall()
+    by_key = {r["mine_key"]: r for r in rows}
+    mines = [serialize_mine(by_key[m["key"]], lord_lvl, chapters, now_ms) for m in MINE_DEFS if m["key"] in by_key]
+    unlocked_mines = [m for m in mines if m["unlocked"]]
+    avg_fill = int(round(sum(m["fill_pct"] for m in unlocked_mines) / len(unlocked_mines))) if unlocked_mines else 0
+    any_ready_20 = any(m["fill_pct"] >= 20 and m["accumulated"] > 0 for m in unlocked_mines)
+    return {
+        "mines": mines,
+        "avg_fill_pct": avg_fill,
+        "any_ready_20": any_ready_20,
+        "boost_energy_cost": MINE_BOOST_ENERGY_COST,
+        "server_time_ms": now_ms,
+    }
+
+
 app = FastAPI(
     title="Наследие Эльфов — Elven Legacy: Rift Awakening",
     version="1.1.0",
@@ -391,6 +590,8 @@ async def register(payload: RegisterPayload):
         user_id = cur.lastrowid
         token = create_session(conn, user_id)
         equip_payload = get_user_equipment_payload(conn, user_id)
+        patrol_payload = get_patrol_payload(conn, user_id, save_obj, lord_lvl)
+        mines_payload = get_mines_payload(conn, user_id, save_obj, lord_lvl)
         conn.commit()
 
     return {
@@ -400,6 +601,8 @@ async def register(payload: RegisterPayload):
         "total_power": total_power,
         "save_json": save_obj,
         "equipment": equip_payload,
+        "patrol": patrol_payload,
+        "mines": mines_payload,
         "server_time_ms": now_ms,
     }
 
@@ -419,9 +622,11 @@ async def login(payload: LoginPayload):
 
         token = create_session(conn, user["id"])
         equip_payload = get_user_equipment_payload(conn, user["id"])
+        save_obj = json.loads(user["save_json"]) if user["save_json"] else None
+        patrol_payload = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
 
-    save_obj = json.loads(user["save_json"]) if user["save_json"] else None
     return {
         "token": token,
         "username": user["username"],
@@ -429,6 +634,8 @@ async def login(payload: LoginPayload):
         "total_power": user["total_power"],
         "save_json": save_obj,
         "equipment": equip_payload,
+        "patrol": patrol_payload,
+        "mines": mines_payload,
         "server_time_ms": utc_now_ms(),
     }
 
@@ -438,6 +645,8 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
     save_obj = json.loads(user["save_json"]) if user["save_json"] else None
     with get_db() as conn:
         equip_payload = get_user_equipment_payload(conn, user["id"])
+        patrol_payload = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
     return {
         "username": user["username"],
@@ -445,6 +654,8 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "total_power": user["total_power"],
         "save_json": save_obj,
         "equipment": equip_payload,
+        "patrol": patrol_payload,
+        "mines": mines_payload,
         "server_time_ms": utc_now_ms(),
     }
 
@@ -667,6 +878,232 @@ async def apply_polish_equipment(payload: EquipPolishApplyPayload, user: sqlite3
 
     item = next((x for x in eq_payload["items"] if x["slot_key"] == payload.slot_key), None)
     return {"ok": True, "accepted": payload.accept, "item": item, **eq_payload, "server_time_ms": utc_now_ms()}
+
+
+@app.get("/api/patrol")
+async def get_patrol(user: sqlite3.Row = Depends(get_current_user)):
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        payload = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return payload
+
+
+@app.post("/api/patrol/claim")
+async def claim_patrol(user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        patrol = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        if patrol["elapsed_sec"] < PATROL_MIN_CLAIM_SEC:
+            raise HTTPException(status_code=400, detail="Патруль должен идти минимум 5 минут")
+
+        claimed = patrol["pending"]
+        save_obj["gold"] = int(save_obj.get("gold") or 0) + claimed["gold"]
+        save_obj["ore"] = int(save_obj.get("ore") or 0) + claimed["ore"]
+        save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + claimed["scrolls"]
+
+        conn.execute("UPDATE patrol_state SET last_claim_ts = ? WHERE user_id = ?", (now_ms, user["id"]))
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_patrol = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {
+        "ok": True,
+        "claimed": claimed,
+        "gold": save_obj["gold"],
+        "ore": save_obj["ore"],
+        "scrolls": save_obj["scrolls"],
+        "patrol": new_patrol,
+        "server_time_ms": now_ms,
+    }
+
+
+@app.post("/api/patrol/quick")
+async def quick_patrol(user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        patrol = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        if patrol["quick_runs_today"] >= PATROL_QUICK_MAX_DAILY:
+            raise HTTPException(status_code=429, detail="Дневной лимит быстрых вылазок исчерпан (5/5)")
+
+        cur_en = int(save_obj.get("energy") or 0)
+        if cur_en < PATROL_QUICK_ENERGY_COST:
+            raise HTTPException(status_code=400, detail=f"Нужно {PATROL_QUICK_ENERGY_COST} энергии")
+
+        rates = patrol["rates"]
+        claimed = {k: int(v * PATROL_QUICK_HOURS) for k, v in rates.items()}
+        save_obj["energy"] = cur_en - PATROL_QUICK_ENERGY_COST
+        save_obj["gold"] = int(save_obj.get("gold") or 0) + claimed["gold"]
+        save_obj["ore"] = int(save_obj.get("ore") or 0) + claimed["ore"]
+        save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + claimed["scrolls"]
+
+        conn.execute(
+            "UPDATE patrol_state SET quick_runs_today = quick_runs_today + 1 WHERE user_id = ?",
+            (user["id"],),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_patrol = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {
+        "ok": True,
+        "claimed": claimed,
+        "energy": save_obj["energy"],
+        "gold": save_obj["gold"],
+        "ore": save_obj["ore"],
+        "scrolls": save_obj["scrolls"],
+        "patrol": new_patrol,
+        "server_time_ms": now_ms,
+    }
+
+
+@app.get("/api/mines")
+async def get_mines(user: sqlite3.Row = Depends(get_current_user)):
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return payload
+
+
+@app.post("/api/mines/claim")
+async def claim_mines(payload: MineActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    if payload.mine_key != "all" and payload.mine_key not in MINE_DEF_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестная шахта")
+
+    gained = {"gold": 0, "ore": 0, "wood": 0, "gems": 0, "ingots": 0}
+    with get_db() as conn:
+        mines_data = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        targets = [
+            m for m in mines_data["mines"]
+            if m["unlocked"] and (payload.mine_key == "all" or m["mine_key"] == payload.mine_key) and (m["accumulated"] > 0 or m["bonus_ingots"] > 0)
+        ]
+        if not targets:
+            raise HTTPException(status_code=400, detail="Пока нечего собирать")
+
+        for m in targets:
+            res_key = m["res"]
+            gained[res_key] += int(m["accumulated"])
+            gained["ingots"] += int(m["bonus_ingots"])
+            conn.execute(
+                "UPDATE user_mines SET last_claim_ts = ? WHERE user_id = ? AND mine_key = ?",
+                (now_ms, user["id"], m["mine_key"]),
+            )
+
+        for rk, val in gained.items():
+            if val > 0:
+                save_obj[rk] = int(save_obj.get(rk) or 0) + val
+
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_mines = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {
+        "ok": True,
+        "gained": gained,
+        "gold": int(save_obj.get("gold") or 0),
+        "ore": int(save_obj.get("ore") or 0),
+        "wood": int(save_obj.get("wood") or 0),
+        "gems": int(save_obj.get("gems") or 0),
+        "ingots": int(save_obj.get("ingots") or 0),
+        **new_mines,
+    }
+
+
+@app.post("/api/mines/upgrade")
+async def upgrade_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.mine_key not in MINE_DEF_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестная шахта")
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+
+    with get_db() as conn:
+        mines_data = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        m = next((x for x in mines_data["mines"] if x["mine_key"] == payload.mine_key), None)
+        if not m or not m["unlocked"]:
+            raise HTTPException(status_code=400, detail="Шахта ещё закрыта")
+        if m["level"] >= MINE_MAX_LEVEL:
+            raise HTTPException(status_code=400, detail="Достигнут максимальный уровень шахты")
+
+        cost = m["upgrade_cost"]
+        cur_gold = int(save_obj.get("gold") or 0)
+        cur_wood = int(save_obj.get("wood") or 0)
+        cur_ore = int(save_obj.get("ore") or 0)
+        if cur_gold < cost["gold"] or cur_wood < cost["wood"] or cur_ore < cost["ore"]:
+            raise HTTPException(status_code=400, detail="Недостаточно ресурсов для улучшения шахты")
+
+        save_obj["gold"] = cur_gold - cost["gold"]
+        save_obj["wood"] = cur_wood - cost["wood"]
+        save_obj["ore"] = cur_ore - cost["ore"]
+        conn.execute(
+            "UPDATE user_mines SET level = level + 1 WHERE user_id = ? AND mine_key = ?",
+            (user["id"], payload.mine_key),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_mines = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {
+        "ok": True,
+        "gold": save_obj["gold"],
+        "wood": save_obj["wood"],
+        "ore": save_obj["ore"],
+        **new_mines,
+    }
+
+
+@app.post("/api/mines/boost")
+async def boost_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.mine_key not in MINE_DEF_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестная шахта")
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+
+    with get_db() as conn:
+        mines_data = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        m = next((x for x in mines_data["mines"] if x["mine_key"] == payload.mine_key), None)
+        if not m or not m["unlocked"]:
+            raise HTTPException(status_code=400, detail="Шахта ещё закрыта")
+
+        cur_en = int(save_obj.get("energy") or 0)
+        if cur_en < MINE_BOOST_ENERGY_COST:
+            raise HTTPException(status_code=400, detail=f"Нужно {MINE_BOOST_ENERGY_COST} энергии")
+
+        save_obj["energy"] = cur_en - MINE_BOOST_ENERGY_COST
+        new_until = max(now_ms, int(m["boost_until_ts"] or 0)) + MINE_BOOST_DURATION_MS
+        conn.execute(
+            "UPDATE user_mines SET boost_until_ts = ? WHERE user_id = ? AND mine_key = ?",
+            (new_until, user["id"], payload.mine_key),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_mines = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {"ok": True, "energy": save_obj["energy"], **new_mines}
 
 
 if __name__ == "__main__":
