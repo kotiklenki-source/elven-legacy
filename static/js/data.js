@@ -135,8 +135,8 @@ const CAMPAIGN_CHAPTERS = CAMPAIGN_CHAPTER_DEFS.map((d, ch) => {
     foes.push(mkFoe(fName, art, stepScale * (isBoss ? 1.55 : 1), stepScale * (isBoss ? 1.25 : 1), s + (isBoss ? 8 : 0), isBoss));
   }
   const chestType = ch < 6
-    ? { name: 'Походный ящик', icon: '🧰', color: '#22c55e' }
-    : (ch < 14 ? { name: 'Королевский ящик', icon: '👑', color: '#38bdf8' } : { name: 'Древний ящик', icon: '🏺', color: '#facc15' });
+    ? { name: 'Походный ящик', icon: 'resources/chest_common.webp', color: '#22c55e' }
+    : (ch < 14 ? { name: 'Королевский ящик', icon: 'resources/chest_silver.webp', color: '#38bdf8' } : { name: 'Древний ящик', icon: 'resources/chest_gold.webp', color: '#facc15' });
   return {
     num: ch + 1,
     name: d.name,
@@ -177,10 +177,10 @@ const ARENA_NAMES = ['Лиандрил', 'Тиранел', 'Ашвен', 'Мор
 
 /* Нижняя панель: ровно 4 крупные вкладки */
 const NAV = [
-  { id: 'citadel', icon: '🏰', label: 'Главная' },
-  { id: 'hero',    icon: '👤', label: 'Герой и Армия' },
-  { id: 'city',    icon: '🏛️', label: 'Город' },
-  { id: 'clans',   icon: '🛡️', label: 'Кланы' }
+  { id: 'citadel', icon: 'battle/bld_castle.webp',  label: 'Главная' },
+  { id: 'hero',    icon: 'resources/lord_crown.webp', label: 'Герой и Армия' },
+  { id: 'city',    icon: 'battle/bld_market.webp',  label: 'Город' },
+  { id: 'clans',   icon: 'resources/guild_badge.webp', label: 'Кланы' }
 ];
 
 const TRAINING_STATS = [

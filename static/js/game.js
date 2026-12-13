@@ -636,7 +636,7 @@ function fightCampaign(g) {
           const uu = UNIT(si.chap.unlockUnitId);
           unlockMsg = `<br>🔓 <b style="color:#fde047">Глава ${si.chap.num} пройдена! Открыта карточка: ${uu.name} (T${uu.tier}) — доступна в Городе!</b>`;
         }
-        chestBtn = `<button class="btn btn-gold" style="margin-top:8px" onclick="openChapterChestModal(${si.ch})">${si.chap.chestType.icon} Открыть «${si.chap.chestType.name}»</button>`;
+        chestBtn = `<button class="btn btn-gold" style="margin-top:8px" onclick="openChapterChestModal(${si.ch})">${gIcon(si.chap.chestType.icon, 'sm')} Открыть «${si.chap.chestType.name}»</button>`;
       }
       const drops = rollConsumableDrops(si.boss ? 1.8 : 1);
       addAccountXp(r.xp);
@@ -665,7 +665,7 @@ function renderChapterChestModal() {
   const ct = chap.chestType;
   if (!opened) {
     $('chestBox').innerHTML = rich(`
-      <div class="chest-ico">${ct.icon}</div>
+      <div class="chest-ico">${gIcon(ct.icon, 'lg')}</div>
       <h3 style="color:${ct.color};margin-bottom:4px">${ct.name}</h3>
       <div class="muted">Награда за победу над боссом Главы ${chap.num} «${chap.name}»!</div>
       <div class="chest-loot">
@@ -1209,8 +1209,33 @@ function resetAll() {
 function regenOpponents() { genOpponents(); save(); render(); }
 
 /* ============ ИКОНКИ И ОТРИСОВКА HUD ============ */
+const ICON_PATHS = {
+  energy:   'battle/stamina_potion.webp',
+  gold:     'resources/coins.webp',
+  ingot:    'resources/gold_bars.webp',
+  gem:      'resources/mana_crystals.webp',
+  wood:     'resources/tree_pine.webp',
+  scroll:   'resources/scroll_exp.webp',
+  ore:      'resources/ore_iron.webp',
+  heal:     'resources/potion_health.webp',
+  rage:     'resources/potion_mana.webp',
+  bomb:     'talents/skill_fireball.webp',
+  skin:     'battle/shield_defense.webp',
+  key:      'resources/golden_key.webp',
+  token:    'battle/arena_ticket.webp',
+  trophy:   'battle/trophy_victory.webp',
+  frost:    'resources/key_frost.webp',
+  infernal: 'resources/key_fire.webp',
+  ancient:  'resources/key_light.webp',
+  void:     'resources/key_void.webp'
+};
+function gIcon(rel, size, title) {
+  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}" alt=""${title ? ` title="${title}"` : ''}>`;
+}
 function ic(name) {
-  return `<span class="ic" title="${ICON_NAMES[name]}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg></span>`;
+  const path = ICON_PATHS[name];
+  if (path) return gIcon(path, 'sm', ICON_NAMES[name] || '');
+  return `<span class="ic" title="${ICON_NAMES[name] || ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg></span>`;
 }
 const EMOJI_ICONS = [
   [/⚡/g, 'energy'], [/🪙/g, 'gold'], [/🟨/g, 'ingot'], [/🌲/g, 'wood'], [/📜/g, 'scroll'], [/⛏\uFE0F?/g, 'ore'],
@@ -1272,7 +1297,7 @@ function renderHUD() {
 
   const curNav = activeBottomTab();
   $('nav').innerHTML = NAV.map(n =>
-    `<button class="nav-btn ${curNav === n.id ? 'active' : ''}" onclick="go('${n.id}')"><span class="ico">${n.icon}</span>${n.label}</button>`
+    `<button class="nav-btn ${curNav === n.id ? 'active' : ''}" onclick="go('${n.id}')">${gIcon(n.icon, 'md')}<span>${n.label}</span></button>`
   ).join('');
 }
 
@@ -1307,25 +1332,25 @@ function renderCitadel() {
 
   const rows = [
     {
-      id: 'campaign', icon: '🐺', title: 'Поход (1 на 1)',
+      id: 'campaign', icon: gIcon('battle/attack_swords.webp', 'md'), title: 'Поход (1 на 1)',
       sub: `20 глав дуэлей Лорда · Глав пройдено: ${chaptersClearedCount()}/20`,
       status: cl >= TOTAL_STAGES ? 'Все 20 глав!' : `Этап ${nsi.id}${nsi.boss ? ' 👹' : ''}`,
       badge: cl < TOTAL_STAGES && state.energy >= CAMPAIGN_ENERGY_COST ? '10⚡' : '', badgeCls: 'green'
     },
     {
-      id: 'hunt', icon: '🌲', title: 'Охота (5 на 5 / Блиц)',
+      id: 'hunt', icon: gIcon('resources/tree_pine.webp', 'md'), title: 'Охота (5 на 5 / Блиц)',
       sub: 'Фарм XP, золота, свитков, бомб и редких золотых слитков',
       status: `Локаций: ${HUNT_LOCATIONS.filter(l => p.level >= l.reqLvl).length}/${HUNT_LOCATIONS.length}`,
       badge: state.energy >= HUNT_ENERGY_COST ? 'Блиц' : '', badgeCls: 'amber'
     },
     {
-      id: 'arena', icon: '⚔️', title: 'Арена',
+      id: 'arena', icon: gIcon('battle/bld_arena.webp', 'md'), title: 'Арена',
       sub: 'Сражения отрядов 5 на 5 за рейтинг лиги, медали и слитки',
       status: arenaOk ? `${lg.emoji} ${lg.name} · ${state.trophies} 🏆` : `Откр. на ${ARENA_UNLOCK_LVL} ур.`,
       locked: !arenaOk
     },
     {
-      id: 'rifts', icon: '🌀', title: 'Разломы',
+      id: 'rifts', icon: gIcon('resources/rift_portal.webp', 'md'), title: 'Разломы',
       sub: 'Порталы контр-стихий (+50% урона) · стихийные контракты',
       status: riftsOk ? `Ключей: ${state.keys} 🗝️` : `Откр. на ${RIFTS_UNLOCK_LVL} ур.`,
       badge: riftsOk && state.keys > 0 ? `${state.keys}` : '',
@@ -1485,7 +1510,7 @@ function renderCampaign() {
     const rec = power(foe), locked = g > cl, done = g < cl, isCurrent = g === cl;
     const col = my >= rec ? '#86efac' : (my >= rec * 0.75 ? '#fde68a' : '#fca5a5');
     const bossTag = si.boss
-      ? `<span style="color:#fde047">(Босс → ${chapObj.chestType.icon} ${chapObj.chestType.name}${unlockUnit ? ` + 🃏 ${unlockUnit.name}` : ''})</span>`
+      ? `<span style="color:#fde047">(Босс → ${gIcon(chapObj.chestType.icon, 'sm')} ${chapObj.chestType.name}${unlockUnit ? ` + 🃏 ${unlockUnit.name}` : ''})</span>`
       : '';
     stages += `
       <div class="stage ${si.boss ? 'boss' : ''} ${locked ? 'locked' : ''}" style="${isCurrent ? 'border-color:#10b981;box-shadow:0 0 0 1px #10b98166' : ''}">
@@ -1570,16 +1595,17 @@ function renderArena() {
 }
 
 function renderRifts() {
+  const bossIcons = { frost: 'resources/boss_frost.webp', infernal: 'resources/boss_fire.webp', ancient: 'resources/boss_light.webp', void: 'resources/boss_void.webp' };
   const cards = RIFTS.map(r => {
     const el = ELEMENTS[r.key], lvl = ui.riftLevel[r.key], lv = RIFT_LEVELS[lvl], ce = ELEMENTS[r.counter];
     return `<div class="panel" style="border-color:${el.color}88">
-      <div class="b-head"><span style="color:${el.color}">${el.emoji} ${r.title}</span></div>
+      <div class="b-head"><span style="color:${el.color};display:inline-flex;align-items:center;gap:6px">${gIcon(bossIcons[r.key], 'lg')} ${r.title}</span></div>
       <div class="muted" style="margin-bottom:8px">Босс: ${r.boss}<br>Контр-стихия: <b style="color:${ce.color}">${ce.emoji} ${ce.name}</b> (+50% урона по врагам стихии «${el.name}»)<br>
       Награда: ${lv.contracts[0]}–${lv.contracts[1]} ${el.emoji} + ${lv.gold} 🪙 + ${lv.ore} ⛏️ + 1 🟨</div>
       <div class="chips" style="margin-bottom:6px">${RIFT_LEVELS.map((l, i) => `<button class="chip ${lvl === i ? 'active' : ''}" onclick="ui.riftLevel['${r.key}']=${i};render()">Ур. ${l.name}</button>`).join('')}</div>
       <button class="btn" style="background:${el.color}" ${state.keys < 1 ? 'disabled' : ''} onclick="fightRift('${r.key}')">Зачистить за 1 🗝️</button></div>`;
   }).join('');
-  return `<div class="screen-head"><b>🌀 Стихийные Разломы</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+  return `<div class="screen-head"><b>${gIcon('resources/rift_portal.webp', 'md')} Стихийные Разломы</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
     <div class="local-res-bar">${pill('🗝️', state.keys, 'Ключи Разлома')}${pill('❄️', state.contracts.frost, 'Ледяные контракты', '', 'var(--frost)')}${pill('🔥', state.contracts.infernal, 'Огненные контракты', '', 'var(--infernal)')}${pill('☀️', state.contracts.ancient, 'Древние контракты', '', 'var(--ancient)')}${pill('🔮', state.contracts.void, 'Теневые контракты', '', 'var(--void)')}</div>
     <div class="panel muted">Враги Разлома — одной стихии. Юниты контр-стихии наносят им <b>+50% урона</b>.</div>
     <div class="rift-grid">${cards}</div>`;
@@ -2031,8 +2057,8 @@ function renderControls() {
 
   $('potionRow').innerHTML = rich(`
     <div class="ctl-row">
-      <button class="btn btn-red atk-btn" ${locked ? 'disabled' : ''} onclick="attackTurn()">${B.mode === 'lord' ? '⚔️ Удар Лорда (Ход)' : '⚔️ Атаковать (Ход)'}</button>
-      <button class="btn auto-btn ${B.auto ? 'on' : ''}" ${B.done ? 'disabled' : ''} onclick="toggleAuto()">⏩ Автобой: ${B.auto ? 'ВКЛ' : 'ВЫКЛ'}</button>
+      <button class="btn btn-red atk-btn" ${locked ? 'disabled' : ''} onclick="attackTurn()">${gIcon('battle/attack_swords.webp', 'sm')} ${B.mode === 'lord' ? 'Удар Лорда (Ход)' : 'Атаковать (Ход)'}</button>
+      <button class="btn auto-btn ${B.auto ? 'on' : ''}" ${B.done ? 'disabled' : ''} onclick="toggleAuto()">${gIcon('battle/auto_battle.webp', 'sm')} Автобой: ${B.auto ? 'ВКЛ' : 'ВЫКЛ'}</button>
     </div>
     <div class="potion-line">${potions}</div>
     <div class="muted potion-info">Расходников за бой: ${used}/${B.maxUses}${B.mode === 'lord' ? ' (использование тратит ход)' : ''}${!B.done && B.rageNext ? ' · 🔥 ярость +35% готова' : ''}${!B.done && B.stoneSkin > 0 ? ' · 🪨 кам. кожа −50% активна' : ''}</div>`);
