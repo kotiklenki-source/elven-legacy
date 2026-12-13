@@ -1335,10 +1335,17 @@ const ICON_PATHS = {
   oak:      'resources/tree_oak.webp',
   seal:     'battle/ascension_seal.webp',
   shard:    'resources/rift_shards.webp',
-  supply:   'resources/supply_box.webp'
+  supply:   'resources/supply_box.webp',
+  hp:       'talents/talent_fortitude.webp',
+  crit:     'talents/talent_precision.webp',
+  critdmg:  'talents/aura_berserk.webp',
+  boss:     'battle/boss_key.webp',
+  star:     'battle/star_upgrade.webp',
+  power:    'battle/lord_rank.webp',
+  map:      'battle/campaign_waypoint.webp'
 };
 function gIcon(rel, size, title) {
-  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=2" alt=""${title ? ` title="${title}"` : ''}>`;
+  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=3" alt=""${title ? ` title="${title}"` : ''}>`;
 }
 function ic(name) {
   const path = ICON_PATHS[name];
@@ -1346,13 +1353,14 @@ function ic(name) {
   return `<span class="ic" title="${ICON_NAMES[name] || ''}"><svg viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg></span>`;
 }
 const EMOJI_ICONS = [
-  [/⚡/g, 'energy'], [/🪙/g, 'gold'], [/🟨/g, 'ingot'], [/🌲/g, 'wood'], [/📜/g, 'scroll'], [/⛏\uFE0F?/g, 'ore'],
+  [/⚡/g, 'energy'], [/🪙/g, 'gold'], [/🟨/g, 'ingot'], [/💎/g, 'gem'], [/🌲/g, 'wood'], [/📜/g, 'scroll'], [/⛏\uFE0F?/g, 'ore'],
   [/🧪/g, 'heal'], [/💣/g, 'bomb'], [/🪨/g, 'skin'], [/⚗\uFE0F?/g, 'rage'],
   [/🗝\uFE0F?/g, 'key'], [/🎖\uFE0F?/g, 'token'], [/🎟\uFE0F?/g, 'token'], [/🏆/g, 'trophy'],
   [/❄\uFE0F?/g, 'frost'], [/🔥/g, 'infernal'], [/☀\uFE0F?/g, 'ancient'], [/🔮/g, 'void'],
   [/⚔\uFE0F?/g, 'attack'], [/🛡\uFE0F?/g, 'shield'], [/👑/g, 'crown'], [/🔒/g, 'lock'], [/🔑/g, 'nodekey'],
   [/🎁/g, 'chest'], [/🏛\uFE0F?/g, 'market'], [/🏰/g, 'castle'], [/🌿/g, 'nature'], [/🐺/g, 'attack'],
-  [/🏹/g, 'bow'], [/🌳/g, 'oak'], [/💾/g, 'seal']
+  [/🏹/g, 'bow'], [/🌳/g, 'oak'], [/💾/g, 'seal'],
+  [/❤️?/g, 'hp'], [/🎯/g, 'crit'], [/💥/g, 'critdmg'], [/👹/g, 'boss'], [/⭐/g, 'star'], [/💪/g, 'power'], [/🗺\uFE0F?/g, 'map']
 ];
 function rich(html) {
   EMOJI_ICONS.forEach(([re, n]) => { html = html.replace(re, ic(n)); });
@@ -1457,7 +1465,7 @@ function renderCitadel() {
     {
       id: 'arena', icon: gIcon('battle/bld_arena.webp', 'md'), title: 'Арена',
       sub: 'Сражения отрядов 5 на 5 за рейтинг лиги, медали и слитки',
-      status: arenaOk ? `${lg.emoji} ${lg.name} · ${state.trophies} 🏆` : `Откр. на ${ARENA_UNLOCK_LVL} ур.`,
+      status: arenaOk ? `${gIcon(lg.icon, 'sm')} ${lg.name} · ${state.trophies} 🏆` : `Откр. на ${ARENA_UNLOCK_LVL} ур.`,
       locked: !arenaOk
     },
     {

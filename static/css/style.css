@@ -11,12 +11,17 @@ button { font-family: inherit; }
 
 /* ===== HUD (всегда виден сверху) ===== */
 #hud { background: rgba(18,22,32,.97); border: 1px solid var(--border); border-radius: 13px; padding: 9px 10px; margin-bottom: 10px; position: sticky; top: 4px; z-index: 50; backdrop-filter: blur(10px); box-shadow: 0 6px 20px rgba(0,0,0,.45); }
-.hud-top { display: flex; align-items: center; gap: 7px; margin-bottom: 6px; }
-.lvl-badge { background: linear-gradient(135deg, #059669, #10b981); color: #03140d; font-weight: 800; border-radius: 9px; padding: 5px 8px; font-size: .78rem; white-space: nowrap; cursor: pointer; }
-.hud-bars { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-@media (max-width: 440px) { .hud-bars { grid-template-columns: 1fr; gap: 4px; } }
-.xp-wrap { min-width: 0; overflow: hidden; }
-.xp-label { font-size: .62rem; color: var(--muted); display: flex; justify-content: space-between; margin-bottom: 2px; gap: 4px; white-space: nowrap; overflow: hidden; }
+.hud-top { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; flex-wrap: wrap; }
+.lvl-badge { background: linear-gradient(135deg, #059669, #10b981); color: #03140d; font-weight: 800; border-radius: 9px; padding: 5px 8px; font-size: .78rem; white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.hud-bars { flex: 1; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 560px) {
+  .hud-bars { flex: 1 1 100%; order: 3; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .hud-btn.test { margin-left: auto; }
+}
+@media (max-width: 350px) { .hud-bars { grid-template-columns: 1fr; gap: 4px; } }
+.xp-wrap { min-width: 0; }
+.xp-label { font-size: .64rem; color: var(--muted); display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px; gap: 3px; flex-wrap: wrap; }
+.xp-label > span { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .bar { height: 6px; background: #1e293b; border-radius: 4px; overflow: hidden; }
 .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #10b981, #6ee7b7); transition: width .28s; }
 .bar.gold > i { background: linear-gradient(90deg, #d97706, #fbbf24); }
@@ -77,7 +82,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .menu-row:hover { border-color: #3b4963; }
 .menu-row:active { transform: scale(.992); background: var(--panel2); }
 .menu-row.locked { opacity: .55; }
-.m-ico { font-size: 1.32rem; width: 28px; text-align: center; flex-shrink: 0; }
+.m-ico { font-size: 1.32rem; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.m-ico .game-icon { width: 42px; height: 42px; }
 .m-main { flex: 1; min-width: 0; }
 .m-title { font-weight: 700; font-size: .88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-sub { font-size: .68rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -306,10 +312,10 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 
 /* ===== Единый класс для нарезанных .webp-иконок ===== */
 .game-icon { display: inline-block; vertical-align: middle; object-fit: contain; flex-shrink: 0; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.55)); }
-.game-icon.sm { width: 22px; height: 22px; }
-.game-icon.md { width: 30px; height: 30px; }
-.game-icon.lg { width: 48px; height: 48px; }
-.nav-btn .game-icon.md { width: 28px; height: 28px; }
+.game-icon.sm { width: 24px; height: 24px; }
+.game-icon.md { width: 34px; height: 34px; }
+.game-icon.lg { width: 52px; height: 52px; }
+.nav-btn .game-icon, .nav-btn img { width: 34px; height: 34px; }
 
 /* ===== Sticky кнопка профиля, фиксированный Блиц Охоты, итоги боя и Арена ===== */
 .profile-box { padding-bottom: 0; }
