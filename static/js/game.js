@@ -29,9 +29,11 @@ function mulberry32(a) {
 
 /* ============ СОСТОЯНИЕ ============ */
 let state;
+let lordEquip = { items: [], totals: { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
 const ui = {
   tab: 'citadel',
-  heroSub: 'training',
+  heroSub: 'equip',
+  equipSlot: null,
   clanEmblem: '🦅',
   chapter: 0,
   cityFilter: 'all',
@@ -407,12 +409,15 @@ function lordTitleObj() {
   const t = LORD_TITLES.find(x => x.id === id) || LORD_TITLES[0];
   return state.player.level >= t.reqLvl ? t : LORD_TITLES[0];
 }
+function lordEquipTotals() {
+  return (lordEquip && lordEquip.totals) || { hp: 0, atk: 0, armor: 0, crit_pct: 0 };
+}
 function buildLord() {
-  const p = state.player, tr = state.training, av = lordAvatarObj();
-  const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65;
-  const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12;
-  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5;
-  const crit = 0.08 + tr.crit * 0.005;
+  const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals();
+  const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0);
+  const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0);
+  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0);
+  const crit = 0.08 + tr.crit * 0.005 + (eq.crit_pct || 0) / 100;
   const fx = emptyFx();
   fx.regen = 0.03;
   fx.critDmg = effLevels(tr.crit) * 0.02;
@@ -1381,7 +1386,7 @@ const EMOJI_ICONS = [
   [/❤️?/g, 'hp'], [/🎯/g, 'crit'], [/💥/g, 'critdmg'], [/🎲/g, 'dice'], [/🏹/g, 'bow'], [/🌳/g, 'entwood'], [/🃏/g, 'card']
 ];
 function rich(html) {
-  return String(html).split(/(<[^>]+>)/g).map((part, i) => {
+  return String(html).split(/(<span class="equip-ico">[^<]*<\/span>|<[^>]+>)/g).map((part, i) => {
     if (i % 2 === 1) return part;
     let out = part;
     EMOJI_ICONS.forEach(([re, n]) => { out = out.replace(re, ic(n)); });
@@ -2049,11 +2054,210 @@ function renderHero() {
       <span class="hud-btn">Профиль ›</span>
     </div>`;
   const subBar = profBar + `
-    <div class="sub-tabs">
-      <button class="sub-tab ${ui.heroSub === 'training' ? 'active' : ''}" onclick="setHeroSub('training')">⚡ Тренировка Лорда</button>
-      <button class="sub-tab ${ui.heroSub === 'army' ? 'active' : ''}" onclick="setHeroSub('army')">🃏 Моя Армия (${activeSquadIds().length}/${maxSquadSlots()})</button>
+    <div class="sub-tabs three">
+      <button class="sub-tab ${ui.heroSub === 'equip' ? 'active' : ''}" onclick="setHeroSub('equip')">🛡️ Экипировка</button>
+      <button class="sub-tab ${ui.heroSub === 'training' ? 'active' : ''}" onclick="setHeroSub('training')">⚡ Тренировка</button>
+      <button class="sub-tab ${ui.heroSub === 'army' ? 'active' : ''}" onclick="setHeroSub('army')">🃏 Армия (${activeSquadIds().length}/${maxSquadSlots()})</button>
     </div>`;
-  return subBar + (ui.heroSub === 'training' ? renderTraining() : renderArmy());
+  return subBar + (ui.heroSub === 'equip' ? renderEquipment() : (ui.heroSub === 'training' ? renderTraining() : renderArmy()));
+}
+
+/* ============ ЭКИПИРОВКА ЛОРДА (14 СЛОТОВ) ============ */
+const EQUIP_STAT_META = {
+  hp:    { label: 'HP',    icon: 'battle/hp.webp',           suf: '' },
+  atk:   { label: 'Атака', icon: 'battle/attack_swords.webp',suf: '' },
+  armor: { label: 'Броня', icon: 'battle/defense.webp',      suf: '' },
+  crit:  { label: 'Крит',  icon: 'battle/target_crit.webp',  suf: '%' }
+};
+function fmtEquipStat(type, val) {
+  const m = EQUIP_STAT_META[type] || EQUIP_STAT_META.hp;
+  const v = type === 'crit' ? Number(val).toFixed(1) : fmt(val);
+  return `<span class="inline-token">${gIcon(m.icon, 'sm')} +${v}${m.suf} ${m.label}</span>`;
+}
+async function fetchEquipment() {
+  if (!authToken) return;
+  try {
+    const res = await fetch('/api/equipment', { headers: { 'Authorization': 'Bearer ' + authToken } });
+    if (res.ok) {
+      const data = await res.json();
+      lordEquip = { items: data.items || [], totals: data.totals || { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
+      render();
+      if (!$('equipModal').hidden && ui.equipSlot) renderEquipModal();
+    }
+  } catch (e) { }
+}
+function renderEquipment() {
+  const items = (lordEquip && lordEquip.items) || [];
+  if (!items.length) {
+    if (authToken) fetchEquipment();
+    return '<div class="panel muted" style="text-align:center">Загрузка 14 слотов экипировки Лорда...</div>';
+  }
+  const left = items.filter(x => x.side === 'left');
+  const right = items.filter(x => x.side === 'right');
+  const eq = lordEquipTotals();
+  const av = lordAvatarObj(), fr = lordFrameObj();
+  const slotHtml = it => `
+    <button type="button" class="equip-slot" style="border-color:${it.rarity_color}" title="${it.name} (+${it.enhance_level})" onclick="openEquipModal('${it.slot_key}')">
+      <span class="equip-ico">${it.emoji}</span>
+      <span class="equip-enh">+${it.enhance_level}</span>
+      <span class="equip-pol">${it.polish_pct}%</span>
+      ${it.pending ? '<span class="equip-pend-dot" title="Есть новая шлифовка"></span>' : ''}
+    </button>`;
+  return `
+    <div class="local-res-bar">
+      ${pill('🪙', state.gold, 'Золото')}
+      ${pill('⛏️', state.ore, 'Железная руда для заточки')}
+      ${pill('🟨', state.ingots, 'Золотые слитки для шлифовки', 'ingot-pill')}
+    </div>
+    <div class="equip-doll">
+      <div class="equip-col">${left.map(slotHtml).join('')}</div>
+      <div class="equip-center">
+        <div class="equip-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
+        <div>
+          <b style="font-size:.86rem">${lordDisplayName()}</b>
+          <div class="muted"><span class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Сила Лорда: <b style="color:#4ade80">${fmt(lordPower())}</b></span></div>
+        </div>
+        <div style="font-size:.68rem;color:var(--muted);font-weight:700">Бонус от 14 слотов:</div>
+        <div class="equip-totals">
+          <div class="equip-tot-pill">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(eq.hp)}</b></div>
+          <div class="equip-tot-pill">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(eq.atk)}</b></div>
+          <div class="equip-tot-pill">${gIcon('battle/defense.webp', 'sm')} <b>+${fmt(eq.armor)}</b></div>
+          <div class="equip-tot-pill">${gIcon('battle/target_crit.webp', 'sm')} <b>+${Number(eq.crit_pct || 0).toFixed(1)}%</b></div>
+        </div>
+        <div class="muted" style="font-size:.65rem;line-height:1.3">Нажми на любой слот для заточки (+15) и шлифовки (60–100%).</div>
+      </div>
+      <div class="equip-col">${right.map(slotHtml).join('')}</div>
+    </div>`;
+}
+function openEquipModal(slotKey) {
+  ui.equipSlot = slotKey;
+  $('equipModal').hidden = false;
+  renderEquipModal();
+}
+function closeEquipModal() {
+  ui.equipSlot = null;
+  $('equipModal').hidden = true;
+}
+function renderEquipModal() {
+  const it = ((lordEquip && lordEquip.items) || []).find(x => x.slot_key === ui.equipSlot);
+  if (!it) return closeEquipModal();
+  const enhMax = it.enhance_level >= 15;
+  const canEnh = !enhMax && state.gold >= it.enhance_cost.gold && state.ore >= it.enhance_cost.ore;
+  const canPol = state.gold >= it.polish_cost.gold && state.ingots >= it.polish_cost.ingots;
+
+  let pendHtml = '';
+  if (it.pending) {
+    pendHtml = `
+      <div class="equip-compare">
+        <div class="equip-cmp-box">
+          <div class="muted"><b>Текущее</b></div>
+          <div>Шлифовка: <b>${it.polish_pct}%</b></div>
+          <div>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</div>
+        </div>
+        <div class="equip-cmp-box new">
+          <div style="color:#7dd3fc"><b>Новое</b></div>
+          <div>Шлифовка: <b style="color:${it.pending.polish_pct >= it.polish_pct ? '#4ade80' : '#fca5a5'}">${it.pending.polish_pct}%</b></div>
+          <div>${fmtEquipStat(it.pending.bonus_stat_type, it.pending.bonus_stat_val)}</div>
+        </div>
+      </div>
+      <div class="row">
+        <button type="button" class="btn" onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять новое</button>
+        <button type="button" class="btn btn-ghost" style="margin:0" onclick="applyPolishEquip('${it.slot_key}', false)">Оставить старое</button>
+      </div>`;
+  }
+
+  $('equipBox').innerHTML = rich(`
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+      <div class="equip-slot" style="width:54px;height:54px;border-color:${it.rarity_color};cursor:default">
+        <span class="equip-ico">${it.emoji}</span>
+        <span class="equip-enh">+${it.enhance_level}</span>
+      </div>
+      <div style="flex:1;min-width:0">
+        <b style="font-size:.92rem">${it.name}</b>
+        <div style="font-size:.72rem;color:${it.rarity_color};font-weight:700">${it.label} · ${it.rarity_name} (+${it.enhance_level}/15)</div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeEquipModal()">✕</button>
+    </div>
+
+    <div class="panel" style="margin-bottom:8px;padding:9px">
+      <div style="font-size:.78rem;margin-bottom:4px">Базовый стат: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b></div>
+      <div style="font-size:.78rem">Шлифовка <b>${it.polish_pct}%</b> · Доп. стат: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></div>
+    </div>
+
+    <div class="panel" style="margin-bottom:8px;padding:9px">
+      <div class="b-head"><span>Заточка (+${it.enhance_level} / 15)</span><span class="muted">+5/+10/+15 → ранг</span></div>
+      ${enhMax
+        ? '<button type="button" class="btn btn-ghost" style="margin:0" disabled>МАКСИМАЛЬНАЯ ЗАТОЧКА (+15)</button>'
+        : `<button type="button" class="btn" ${canEnh ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить до +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
+    </div>
+
+    <div class="panel" style="margin-bottom:0;padding:9px">
+      <div class="b-head"><span>Шлифовка качества (60–100%)</span><span class="muted">сейчас ${it.polish_pct}%</span></div>
+      ${pendHtml || `<button type="button" class="btn btn-gold" ${canPol ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>`}
+    </div>
+  `);
+}
+async function flushSaveIfPending() {
+  if (saveDebounceTimer) {
+    clearTimeout(saveDebounceTimer);
+    saveDebounceTimer = null;
+    await pushSaveToServer();
+  }
+}
+async function enhanceEquip(slotKey) {
+  if (!authToken) return toast('Войдите в аккаунт для сохранения экипировки', 'eq_auth');
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/equipment/enhance', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ slot_key: slotKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Недостаточно ресурсов', 'eq_err');
+    state.gold = data.gold;
+    state.ore = data.ore;
+    lordEquip = { items: data.items, totals: data.totals };
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    render();
+    renderEquipModal();
+    toast(data.promoted ? `Ранг повышен: ${data.item.name} → ${data.item.rarity_name}!` : `${data.item.name} заточен до +${data.item.enhance_level}`, 'eq_enh_' + slotKey, 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'eq_net'); }
+}
+async function polishEquip(slotKey) {
+  if (!authToken) return toast('Войдите в аккаунт для сохранения экипировки', 'eq_auth');
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/equipment/polish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ slot_key: slotKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Недостаточно ресурсов', 'eq_err');
+    state.gold = data.gold;
+    state.ingots = data.ingots;
+    lordEquip = { items: data.items, totals: data.totals };
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    renderHUD();
+    renderEquipModal();
+  } catch (e) { toast('Ошибка связи с сервером', 'eq_net'); }
+}
+async function applyPolishEquip(slotKey, accept) {
+  if (!authToken) return;
+  try {
+    const res = await fetch('/api/equipment/polish/apply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ slot_key: slotKey, accept: !!accept })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Ошибка применения шлифовки', 'eq_err');
+    lordEquip = { items: data.items, totals: data.totals };
+    render();
+    renderEquipModal();
+    toast(accept ? `Шлифовка принята (${data.item.polish_pct}%)` : 'Оставлены прежние параметры', 'eq_pol_ok');
+  } catch (e) { toast('Ошибка связи с сервером', 'eq_net'); }
 }
 
 function renderClans() {
@@ -2624,6 +2828,8 @@ async function submitAuth(e) {
     localStorage.setItem(TOKEN_KEY, authToken);
     syncServerTime(data.server_time_ms);
     state = data.save_json ? normalizeSaveObj(data.save_json) : defaultState();
+    if (data.equipment) lordEquip = data.equipment;
+    else fetchEquipment();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
     $('authModal').hidden = true;
     authUi.busy = false;
@@ -2647,6 +2853,7 @@ function logout(silent) {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(SAVE_KEY);
   localStorage.removeItem('elven_legacy_v2');
+  lordEquip = { items: [], totals: { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
   state = defaultState();
   openAuthModal('login');
   if (!silent) toast('Вы вышли из аккаунта', 'logout');
@@ -2674,6 +2881,8 @@ async function bootGame() {
     currentUser = data.username;
     syncServerTime(data.server_time_ms);
     state = data.save_json ? normalizeSaveObj(data.save_json) : defaultState();
+    if (data.equipment) lordEquip = data.equipment;
+    else fetchEquipment();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
     render();

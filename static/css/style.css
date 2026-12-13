@@ -50,7 +50,8 @@ button { font-family: inherit; }
 
 /* Переключатель подвкладок (Герой и Армия) и Кланы */
 .sub-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; background: #0d1017; border: 1px solid var(--border); border-radius: 11px; padding: 4px; margin-bottom: 10px; }
-.sub-tab { background: none; border: none; color: var(--muted); font-weight: 700; font-size: .8rem; padding: 8px 6px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 5px; }
+.sub-tabs.three { grid-template-columns: repeat(3, 1fr); }
+.sub-tab { background: none; border: none; color: var(--muted); font-weight: 700; font-size: .74rem; padding: 8px 4px; border-radius: 8px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
 .sub-tab.active { background: var(--panel2); color: #fff; box-shadow: inset 0 0 0 1px var(--common); }
 .clan-input { width: 100%; background: #0a0d14; border: 1px solid var(--border); color: var(--text); border-radius: 9px; padding: 9px 11px; font-size: .82rem; margin-bottom: 8px; outline: none; }
 .clan-input:focus { border-color: var(--common); }
@@ -340,3 +341,23 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .lvl-btn-2line { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; line-height: 1.15; padding: 5px 6px; }
 .lvl-btn-2line small { font-size: .65rem; font-weight: 600; opacity: .9; display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .lvl-btn-2line small .game-icon.sm { width: 14px; height: 14px; }
+
+/* ===== Экипировка Лорда (14 слотов, кукла под 360-412px) ===== */
+.equip-doll { display: grid; grid-template-columns: 58px minmax(0, 1fr) 58px; gap: 6px; align-items: stretch; }
+@media (min-width: 520px) { .equip-doll { grid-template-columns: 70px minmax(0, 1fr) 70px; gap: 10px; } }
+.equip-col { display: flex; flex-direction: column; gap: 5px; }
+.equip-slot { position: relative; aspect-ratio: 1/1; background: #0a0e17; border: 2px solid var(--border); border-radius: 10px; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; transition: transform .12s; }
+.equip-slot:active { transform: scale(.95); }
+.equip-ico { font-size: 1.45rem; line-height: 1; pointer-events: none; }
+.equip-enh { position: absolute; top: 2px; left: 3px; font-size: .58rem; font-weight: 800; color: #fde047; background: rgba(5,8,15,.84); padding: 0 3px; border-radius: 4px; line-height: 1.25; }
+.equip-pol { position: absolute; bottom: 2px; right: 2px; font-size: .54rem; font-weight: 800; color: #7dd3fc; background: rgba(5,8,15,.84); padding: 0 3px; border-radius: 4px; line-height: 1.2; }
+.equip-pend-dot { position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: #f97316; box-shadow: 0 0 6px #f97316; }
+.equip-center { background: linear-gradient(180deg, rgba(16,185,129,.08), #0b0f18 55%); border: 1px solid var(--border); border-radius: 12px; padding: 10px 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 8px; min-width: 0; }
+.equip-ava { width: 82px; height: 82px; border-radius: 14px; overflow: hidden; border: 2px solid var(--gold); background: #07090d; }
+.equip-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.equip-totals { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 5px; font-size: .71rem; }
+.equip-tot-pill { background: #0d121d; border: 1px solid var(--border); border-radius: 8px; padding: 5px 4px; display: flex; align-items: center; justify-content: center; gap: 3px; white-space: nowrap; }
+.equip-modal-box { max-width: 410px; max-height: 90vh; overflow-y: auto; }
+.equip-compare { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+.equip-cmp-box { background: #090d16; border: 1px solid var(--border); border-radius: 9px; padding: 8px; font-size: .74rem; line-height: 1.4; }
+.equip-cmp-box.new { border-color: rgba(56,189,248,.65); background: rgba(14,116,144,.14); }
