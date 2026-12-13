@@ -36,8 +36,8 @@ const UNITS = [
 UNITS.forEach(u => { u.armor = u.cls === 'archers' ? 3 + u.tier * 3 : 8 + u.tier * 6; });
 
 const CLASSES = {
-  archers: { name: 'Лучники', icon: '🏹', building: 'Древо Лучников' },
-  ents:    { name: 'Энты',    icon: '🌳', building: 'Роща Энтов' }
+  archers: { name: 'Лучники', icon: 'resources/bow_elven.webp',    building: 'Древо Лучников' },
+  ents:    { name: 'Энты',    icon: 'resources/treant_wood.webp',  building: 'Роща Энтов' }
 };
 
 const TALENT_TIERS = [5, 15, 25];
@@ -160,12 +160,23 @@ const CAMPAIGN_CHAPTERS = CAMPAIGN_CHAPTER_DEFS.map((d, ch) => {
 });
 const TOTAL_STAGES = CAMPAIGN_CHAPTERS.length * STAGES_PER_CHAPTER;
 
-/* Охотничьи угодья (5 на 5 + Блиц) */
+/* Охотничьи угодья (15 локаций 5 на 5 + Блиц) */
 const HUNT_LOCATIONS = [
-  { id: 'edge',   icon: '🌿', name: 'Опушка леса',     reqLvl: 1, tierRange: [1, 2], scale: 0.72, els: ['common'],                   gold: [130, 180], xp: 35,  cardXp: 35,  scrolls: [1, 2], ore: [1, 2], wood: [18, 28], ingotChance: 0.10 },
-  { id: 'wolves', icon: '🐺', name: 'Волчье логово',   reqLvl: 2, tierRange: [2, 3], scale: 1.05, els: ['common', 'frost'],          gold: [240, 320], xp: 55,  cardXp: 55,  scrolls: [2, 3], ore: [2, 4], wood: [30, 45], ingotChance: 0.14 },
-  { id: 'grove',  icon: '🌳', name: 'Древняя чаща',    reqLvl: 4, tierRange: [3, 5], scale: 1.55, els: ['common', 'frost', 'ancient'], gold: [420, 560], xp: 85, cardXp: 90,  scrolls: [3, 5], ore: [4, 6], wood: [50, 75], ingotChance: 0.18 },
-  { id: 'swamp',  icon: '🔮', name: 'Проклятые топи',  reqLvl: 6, tierRange: [5, 7], scale: 2.35, els: ['infernal', 'void', 'ancient'], gold: [720, 950], xp: 130, cardXp: 140, scrolls: [5, 8], ore: [6, 10], wood: [80, 115], ingotChance: 0.25 }
+  { id: 'edge',          icon: 'locations/loc_forest.webp',        name: 'Опушка леса',        reqLvl: 1,  recPower: 600,   tierRange: [1, 1], els: ['common'],                   gold: [120, 170],   xp: 35,  cardXp: 35,  scrolls: [1, 2],  ore: [1, 2],  wood: [18, 28],   ingotChance: 0.08, maxDupTier: 2 },
+  { id: 'wolves',        icon: 'locations/loc_wolf_den.webp',      name: 'Волчье логово',      reqLvl: 2,  recPower: 1100,  tierRange: [1, 2], els: ['common', 'frost'],          gold: [190, 260],   xp: 48,  cardXp: 50,  scrolls: [1, 3],  ore: [2, 3],  wood: [26, 40],   ingotChance: 0.10, maxDupTier: 2 },
+  { id: 'swamp',         icon: 'locations/loc_swamp.webp',         name: 'Проклятые топи',     reqLvl: 3,  recPower: 1800,  tierRange: [2, 2], els: ['common', 'void'],           gold: [270, 360],   xp: 62,  cardXp: 65,  scrolls: [2, 3],  ore: [2, 4],  wood: [36, 54],   ingotChance: 0.12, maxDupTier: 2 },
+  { id: 'bandits',       icon: 'locations/loc_bandits.webp',       name: 'Лагерь разбойников', reqLvl: 4,  recPower: 2600,  tierRange: [2, 3], els: ['common', 'infernal'],       gold: [360, 480],   xp: 78,  cardXp: 82,  scrolls: [2, 4],  ore: [3, 5],  wood: [48, 70],   ingotChance: 0.14, maxDupTier: 2 },
+  { id: 'spider_cave',   icon: 'locations/loc_spider_cave.webp',   name: 'Паучья пещера',      reqLvl: 5,  recPower: 3500,  tierRange: [2, 3], els: ['void', 'common'],           gold: [460, 610],   xp: 95,  cardXp: 100, scrolls: [3, 5],  ore: [4, 6],  wood: [60, 88],   ingotChance: 0.15, maxDupTier: 3 },
+  { id: 'ruins',         icon: 'locations/loc_ruins.webp',         name: 'Забытые руины',      reqLvl: 6,  recPower: 4600,  tierRange: [3, 4], els: ['ancient', 'common'],        gold: [580, 760],   xp: 115, cardXp: 120, scrolls: [3, 6],  ore: [4, 7],  wood: [75, 105],  ingotChance: 0.16, maxDupTier: 3 },
+  { id: 'crypt',         icon: 'locations/loc_crypt.webp',         name: 'Склеп теней',        reqLvl: 8,  recPower: 5800,  tierRange: [3, 4], els: ['void', 'frost'],            gold: [720, 940],   xp: 138, cardXp: 145, scrolls: [4, 7],  ore: [5, 8],  wood: [90, 125],  ingotChance: 0.18, maxDupTier: 3 },
+  { id: 'frozen_pass',   icon: 'locations/loc_frozen_pass.webp',   name: 'Ледяной перевал',    reqLvl: 10, recPower: 7200,  tierRange: [4, 5], els: ['frost'],                    gold: [880, 1140],  xp: 162, cardXp: 170, scrolls: [5, 8],  ore: [6, 10], wood: [108, 150], ingotChance: 0.20, maxDupTier: 3 },
+  { id: 'crystal_mines', icon: 'locations/loc_crystal_mines.webp', name: 'Кристальные копи',   reqLvl: 12, recPower: 8800,  tierRange: [4, 5], els: ['frost', 'ancient'],         gold: [1060, 1360], xp: 190, cardXp: 200, scrolls: [6, 9],  ore: [7, 12], wood: [128, 175], ingotChance: 0.22, maxDupTier: 4 },
+  { id: 'grove',         icon: 'locations/loc_ancient_grove.webp', name: 'Древняя чаща',       reqLvl: 14, recPower: 10500, tierRange: [4, 6], els: ['common', 'ancient'],        gold: [1260, 1620], xp: 220, cardXp: 235, scrolls: [7, 11], ore: [8, 13], wood: [150, 205], ingotChance: 0.24, maxDupTier: 4 },
+  { id: 'ash_waste',     icon: 'locations/loc_ash_waste.webp',     name: 'Пепельные пустоши',  reqLvl: 16, recPower: 12500, tierRange: [5, 6], els: ['infernal'],                 gold: [1480, 1900], xp: 255, cardXp: 270, scrolls: [8, 12], ore: [9, 15], wood: [175, 240], ingotChance: 0.26, maxDupTier: 4 },
+  { id: 'dragon_peak',   icon: 'locations/loc_dragon_peak.webp',   name: 'Пик дракона',        reqLvl: 19, recPower: 15000, tierRange: [5, 7], els: ['infernal', 'ancient'],      gold: [1750, 2240], xp: 295, cardXp: 315, scrolls: [9, 14], ore: [11, 17],wood: [205, 280], ingotChance: 0.28, maxDupTier: 4 },
+  { id: 'dark_citadel',  icon: 'locations/loc_dark_citadel.webp',  name: 'Тёмная цитадель',    reqLvl: 22, recPower: 18000, tierRange: [6, 7], els: ['void', 'infernal'],         gold: [2060, 2640], xp: 340, cardXp: 365, scrolls: [10, 16],ore: [13, 20],wood: [240, 325], ingotChance: 0.30, maxDupTier: 4 },
+  { id: 'abyss_gate',    icon: 'resources/rift_portal.webp',       name: 'Врата Бездны',       reqLvl: 25, recPower: 21500, tierRange: [6, 7], els: ['void'],                     gold: [2420, 3100], xp: 390, cardXp: 420, scrolls: [12, 18],ore: [15, 23],wood: [280, 380], ingotChance: 0.33, maxDupTier: 4 },
+  { id: 'ancients_hall', icon: 'resources/ancient_rune.webp',      name: 'Обитель Древних',    reqLvl: 28, recPower: 26000, tierRange: [7, 7], els: ['ancient', 'frost', 'void'], gold: [2850, 3650], xp: 450, cardXp: 485, scrolls: [14, 21],ore: [18, 27],wood: [330, 440], ingotChance: 0.36, maxDupTier: 4 }
 ];
 
 const RIFTS = [
@@ -238,13 +249,14 @@ const ICON_NAMES = {
   bomb: 'Огненная бомба',
   skin: 'Каменная кожа',
   rage: 'Эликсир ярости',
-  key: 'Ключи Разлома',
-  token: 'Жетоны арены',
+  key: 'Золотой ключ (открывает сундуки)',
+  riftstone: 'Камень Разлома (вход в Разлом)',
+  token: 'Билеты Арены',
   trophy: 'Кубки рейтинга',
-  frost: 'Ледяной контракт',
-  infernal: 'Огненный контракт',
-  ancient: 'Древний контракт',
-  void: 'Теневой контракт'
+  frost: 'Ледяная печать',
+  infernal: 'Огненная печать',
+  ancient: 'Древняя печать',
+  void: 'Теневая печать'
 };
 
 const ICONS = {
