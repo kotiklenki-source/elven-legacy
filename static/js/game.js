@@ -1195,12 +1195,31 @@ function removeFromSquadIdx(e, idx) {
   save(); render();
 }
 
-function craftPotion(k) {
+async function craftPotion(k) {
   const p = POTIONS[k];
-  if (state.gold < p.gold) return;
-  state.gold -= p.gold; state.potions[k]++;
-  save(); render();
-  toast(`${p.token} ${p.name}: в запасе ${state.potions[k]}`, 'craft_' + k, 1);
+  const rg = (patrolData && patrolData.reagents) || {};
+  const rgHave = rg[p.reagent] || 0;
+  if (state.gold < p.gold || rgHave < p.reagentCost) {
+    const rInfo = REAGENT_MAP[p.reagent] || { name: p.reagent };
+    return toast(`Нужно ${p.reagentCost} ${rInfo.name} и ${p.gold} 🪙`, 'craft_no_' + k);
+  }
+  if (!authToken) return toast('Войдите в аккаунт', 'craft_auth');
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/alchemy/craft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ potion_key: k })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Недостаточно ресурсов', 'craft_err');
+    state.gold = data.gold;
+    state.potions = data.potions;
+    if (patrolData) patrolData.reagents = data.reagents;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    render();
+    toast(`${p.token} ${p.name}: в запасе ${state.potions[k]}`, 'craft_' + k, 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'craft_net'); }
 }
 
 function exchangeTokens() {
@@ -1486,12 +1505,13 @@ function calcPatrolLive() {
   if (!patrolData) return null;
   const elapsed = clamp(Math.floor((serverNow() - patrolData.last_claim_ts) / 1000), 0, patrolData.cap_sec);
   const h = elapsed / 3600;
-  const r = patrolData.rates || { gold: 0, xp: 0, ore: 0, scrolls: 0 };
+  const r = patrolData.rates || { gold: 0, xp: 0, ore: 0, scrolls: 0, reagent: 0 };
   const pending = {
     gold: Math.floor(r.gold * h),
     xp: Math.floor(r.xp * h),
     ore: Math.floor(r.ore * h),
-    scrolls: Math.floor(r.scrolls * h)
+    scrolls: Math.floor(r.scrolls * h),
+    reagent: Math.floor((r.reagent || 0) * h)
   };
   const canClaim = elapsed >= (patrolData.min_claim_sec || 300) && (pending.gold > 0 || pending.xp > 0 || pending.ore > 0 || pending.scrolls > 0);
   return { elapsed, cap: patrolData.cap_sec, pending, canClaim };
@@ -1539,7 +1559,7 @@ function renderCitadel() {
     },
     {
       id: 'patrol', onclick: 'openPatrolModal()', icon: gIcon('locations/patrol.webp', 'md'), title: 'Патрулирование',
-      sub: 'AFK-добыча золота, опыта Лорда, руды и свитков (до 12 ч)',
+      sub: patrolData && patrolData.locations ? `${(patrolData.locations.find(x => x.key === patrolData.active_location) || {}).name || 'Лесная роща'} · <span class="raw-ico">${(patrolData.active_reagent || {}).emoji || '🌿'}</span>` : 'AFK-добыча ресурсов и алхимических реагентов',
       status: pat ? `<span id="citPatrolTimer">${fmtHM(pat.elapsed)} / 12:00</span>` : 'Загрузка…',
       badge: pat && pat.canClaim ? 'Собрать' : '', badgeCls: 'green'
     },
@@ -1859,12 +1879,16 @@ function renderRifts() {
 }
 
 function alchemyPanel() {
+  const rg = (patrolData && patrolData.reagents) || {};
   const items = Object.keys(POTIONS).map(k => {
     const p = POTIONS[k];
-    return `<button class="btn btn-gold" style="padding:7px 6px;font-size:.72rem" ${state.gold >= p.gold ? '' : 'disabled'} onclick="craftPotion('${k}')">${p.token} ${p.name} (${p.gold} 🪙)<br><small style="font-weight:500">${p.short} · ×${state.potions[k]}</small></button>`;
+    const rInfo = REAGENT_MAP[p.reagent] || { name: '', emoji: '🌿' };
+    const haveRg = rg[p.reagent] || 0;
+    const ok = state.gold >= p.gold && haveRg >= p.reagentCost;
+    return `<button class="btn btn-gold" style="padding:8px 7px;font-size:.72rem" ${ok ? '' : 'disabled'} onclick="craftPotion('${k}')">${p.token} ${p.name} (<span class="inline-token">${p.reagentCost} <span class="raw-ico">${rInfo.emoji}</span></span> + <span class="inline-token">${p.gold} 🪙</span>)<br><small style="font-weight:500">${p.short} · ×${state.potions[k]}</small></button>`;
   }).join('');
-  return `<div class="panel"><div class="b-head"><span>⚗️ Алхимия — расходники Лорда и Отряда</span></div>
-    <div class="muted" style="margin-bottom:8px">Бомбы и Каменная кожа используются Лордом в Походе 1v1, Ярость — отрядом 5v5, Исцеление — везде.</div>
+  return `<div class="panel"><div class="b-head"><span>⚗️ Алхимия — варка за реагенты Патруля</span></div>
+    <div class="muted" style="margin-bottom:8px">Реагенты добываются в «Патрулировании». Бомбы и Каменная кожа — для Похода 1v1, Ярость — для отряда 5v5, Исцеление — везде.</div>
     <div class="b-grid" style="margin-bottom:0">${items}</div></div>`;
 }
 
@@ -2152,7 +2176,13 @@ function renderCityBuildings() {
 }
 
 function renderCityAlchemy() {
+  if (!patrolData && authToken) fetchPatrol();
+  const rg = (patrolData && patrolData.reagents) || {};
+  const rgBar = REAGENT_DEFS.map(r =>
+    pill(`<span class="raw-ico">${r.emoji}</span>`, rg[r.key] || 0, `${r.name} (добывается в Патрулировании)`)
+  ).join('');
   return `<div class="screen-head"><b>${gIcon('resources/potion_health.webp', 'md')} Алхимия</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
+    <div class="local-res-bar">${rgBar}</div>
     <div class="local-res-bar">${pill('🧪', state.potions.heal, 'Исцеление')}${pill('💣', state.potions.bomb, 'Бомбы')}${pill('🪨', state.potions.skin, 'Каменная кожа')}${pill('⚗️', state.potions.rage, 'Ярость')}</div>
     ${alchemyPanel()}`;
 }
@@ -2979,21 +3009,38 @@ function renderPatrolModal() {
     return;
   }
   const pat = calcPatrolLive();
-  const pct = clamp(pat.elapsed / pat.cap * 100, 0, 100);
   const r = patrolData.rates;
+  const rg = patrolData.active_reagent || { key: 'herb', name: 'Травы рощи', emoji: '🌿' };
   const quickLeft = Math.max(0, patrolData.quick_max_daily - patrolData.quick_runs_today);
   const canQuick = quickLeft > 0 && state.energy >= patrolData.quick_energy_cost;
+
+  const locsHtml = (patrolData.locations || []).map(l => {
+    const active = l.key === patrolData.active_location;
+    return `<button type="button" class="patrol-loc ${active ? 'active' : ''} ${l.unlocked ? '' : 'locked'}" onclick="selectPatrolLoc('${l.key}')">
+      ${gIcon(l.icon, 'md')}
+      <div style="min-width:0;flex:1">
+        <b>${l.name}</b>
+        <small>${l.unlocked ? `×${l.mult} · <span class="raw-ico">${l.reagent_emoji}</span> +${l.reagent_hr}/ч` : `🔒 Ур.${l.req_lvl} / Гл.${l.req_ch}`}</small>
+      </div>
+    </button>`;
+  }).join('');
 
   $('patrolBox').innerHTML = rich(`
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
       <b style="display:inline-flex;align-items:center;gap:6px;font-size:.95rem">${gIcon('locations/patrol.webp', 'md')} Патрулирование (до 12 ч)</b>
       <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closePatrolModal()">✕</button>
     </div>
+    <div class="patrol-locs">${locsHtml}</div>
     <div class="panel" style="padding:9px;margin-bottom:8px">
       <div class="xp-label"><span>Время патруля</span><b>${fmtHM(pat.elapsed)} / 12:00</b></div>
       ${bar(pat.elapsed, pat.cap)}
-      <div class="muted" style="margin-top:6px;font-size:.7rem">
-        Ставка/ч: <span class="inline-token">${fmt(r.gold)} 🪙</span> · <span class="inline-token">${fmt(r.xp)} ${gIcon('battle/xp_rune.webp', 'sm')}</span> · <span class="inline-token">${r.ore} ⛏️</span> · <span class="inline-token">${r.scrolls} 📜</span>
+      <div class="muted" style="margin-top:6px;font-size:.7rem;display:flex;flex-wrap:wrap;gap:4px 7px">
+        <span>Ставка/ч:</span>
+        <span class="inline-token">${fmt(r.gold)} 🪙</span>
+        <span class="inline-token">${fmt(r.xp)} ${gIcon('battle/xp_rune.webp', 'sm')}</span>
+        <span class="inline-token">${r.ore} ⛏️</span>
+        <span class="inline-token">${r.scrolls} 📜</span>
+        <span class="inline-token">${r.reagent || 0} <span class="raw-ico">${rg.emoji}</span></span>
       </div>
     </div>
     <div class="panel" style="padding:9px;margin-bottom:10px;background:#0a0e16">
@@ -3003,6 +3050,7 @@ function renderPatrolModal() {
         <span class="inline-token"><b>+${fmt(pat.pending.xp)}</b> ${gIcon('battle/xp_rune.webp', 'sm')}</span>
         <span class="inline-token"><b>+${pat.pending.ore}</b> ⛏️</span>
         <span class="inline-token"><b>+${pat.pending.scrolls}</b> 📜</span>
+        <span class="inline-token"><b>+${pat.pending.reagent || 0}</b> <span class="raw-ico">${rg.emoji}</span></span>
       </div>
       ${!pat.canClaim ? '<div class="muted" style="margin-top:5px;color:#fde68a">Сбор доступен от 5 минут патрулирования (00:05).</div>' : ''}
     </div>
@@ -3011,6 +3059,32 @@ function renderPatrolModal() {
       <button type="button" class="btn btn-gold" ${canQuick ? '' : 'disabled'} onclick="quickPatrol()">Быстрая вылазка (<span class="inline-token">${patrolData.quick_energy_cost} ⚡</span>) · ${quickLeft}/${patrolData.quick_max_daily}</button>
     </div>
   `);
+}
+async function selectPatrolLoc(locKey) {
+  if (!authToken || !patrolData) return;
+  const loc = (patrolData.locations || []).find(x => x.key === locKey);
+  if (loc && !loc.unlocked) {
+    return toast(`Откроется на ${loc.req_lvl} ур. Лорда или ${loc.req_ch} гл. Похода`, 'pat_lock_' + locKey);
+  }
+  if (patrolData.active_location === locKey) return;
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/patrol/select', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ location_key: locKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Ошибка выбора локации', 'pat_sel_err');
+    state.gold = data.gold; state.ore = data.ore; state.scrolls = data.scrolls;
+    patrolData = data.patrol;
+    syncServerTime(data.server_time_ms);
+    if (data.auto_claimed) addAccountXp(data.auto_claimed.xp);
+    save(true);
+    render();
+    renderPatrolModal();
+    toast(data.auto_claimed ? `Локация сменена (добыча собрана: +${fmt(data.auto_claimed.gold)} 🪙)!` : `Выбрана зона: ${(loc && loc.name) || locKey}`, 'pat_sel_ok');
+  } catch (e) { toast('Ошибка связи с сервером', 'pat_net'); }
 }
 async function claimPatrol() {
   if (!authToken) return toast('Войдите в аккаунт', 'pat_auth');
@@ -3027,7 +3101,7 @@ async function claimPatrol() {
     save(true);
     render();
     renderPatrolModal();
-    toast(`Патруль собран: +${fmt(c.gold)} 🪙, +${fmt(c.xp)} XP, +${c.ore} ⛏️, +${c.scrolls} 📜`, 'pat_ok');
+    toast(`Патруль собран: +${fmt(c.gold)} 🪙, +${fmt(c.xp)} XP, +${c.ore} ⛏️, +${c.scrolls} 📜, +${c.reagent || 0} ${c.reagent_emoji || ''}`, 'pat_ok');
   } catch (e) { toast('Ошибка связи с сервером', 'pat_net'); }
 }
 async function quickPatrol() {
@@ -3047,7 +3121,7 @@ async function quickPatrol() {
     save(true);
     render();
     renderPatrolModal();
-    toast(`Быстрая вылазка (2 ч): +${fmt(c.gold)} 🪙, +${fmt(c.xp)} XP, +${c.ore} ⛏️, +${c.scrolls} 📜`, 'pat_q_ok');
+    toast(`Быстрая вылазка (2 ч): +${fmt(c.gold)} 🪙, +${fmt(c.xp)} XP, +${c.ore} ⛏️, +${c.scrolls} 📜, +${c.reagent || 0} ${c.reagent_emoji || ''}`, 'pat_q_ok');
   } catch (e) { toast('Ошибка связи с сервером', 'pat_net'); }
 }
 

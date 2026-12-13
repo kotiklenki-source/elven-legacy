@@ -228,12 +228,21 @@ const CLAN_DONATIONS = [
   { key: 'ingots', title: 'Королевский Дар',  costText: '2 🟨',            clanXp: 180, contrib: 60, rewardText: '+30 ⚡ и +1 🗝️' }
 ];
 
+/* Алхимические реагенты из Патрулирования */
+const REAGENT_DEFS = [
+  { key: 'herb',          name: 'Травы рощи',        emoji: '🌿' },
+  { key: 'ash_dust',      name: 'Огненная пыль',     emoji: '🔥' },
+  { key: 'stone_essence', name: 'Каменная эссенция', emoji: '🪨' },
+  { key: 'rune_powder',   name: 'Рунический порошок',emoji: '✨' }
+];
+const REAGENT_MAP = Object.fromEntries(REAGENT_DEFS.map(r => [r.key, r]));
+
 /* Боевые расходники (Поход 1v1 тратит ход; Отряд 5v5) */
 const POTIONS = {
-  heal: { name: 'Зелье исцеления', short: '+35% HP Лорду (ход) / +30% отряду', gold: 120, token: '🧪', modes: ['lord', 'squad'] },
-  bomb: { name: 'Огненная бомба',  short: '145% АТК в обход брони (тратит ход)', gold: 160, token: '💣', modes: ['lord'] },
-  skin: { name: 'Каменная кожа',   short: '−50% урона врага (тратит ход)',      gold: 150, token: '🪨', modes: ['lord'] },
-  rage: { name: 'Эликсир ярости',  short: '+35% урона отряда на ход',           gold: 200, token: '⚗️', modes: ['squad'] }
+  heal: { name: 'Зелье исцеления', short: '+35% HP Лорду (ход) / +30% отряду', gold: 60,  reagent: 'herb',          reagentCost: 2, token: '🧪', modes: ['lord', 'squad'] },
+  bomb: { name: 'Огненная бомба',  short: '145% АТК в обход брони (тратит ход)', gold: 80,  reagent: 'ash_dust',      reagentCost: 2, token: '💣', modes: ['lord'] },
+  skin: { name: 'Каменная кожа',   short: '−50% урона врага (тратит ход)',      gold: 75,  reagent: 'stone_essence', reagentCost: 2, token: '🪨', modes: ['lord'] },
+  rage: { name: 'Эликсир ярости',  short: '+35% урона отряда на ход',           gold: 100, reagent: 'rune_powder',   reagentCost: 2, token: '⚗️', modes: ['squad'] }
 };
 
 /* Встроенные SVG-иконки ресурсов (viewBox 24x24) */

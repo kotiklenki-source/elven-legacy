@@ -372,3 +372,9 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .mine-acts .btn { padding: 7px 4px; font-size: .7rem; }
 .boost-pill { display: inline-flex; align-items: center; gap: 3px; background: rgba(251,191,36,.16); border: 1px solid rgba(251,191,36,.45); color: #fde047; font-size: .64rem; font-weight: 800; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
 .shop-item { display: flex; align-items: center; gap: 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 11px; padding: 8px 10px; margin-bottom: 7px; }
+.patrol-locs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.patrol-loc { background: #0a0e17; border: 1px solid var(--border); border-radius: 10px; padding: 7px; text-align: left; color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 7px; min-width: 0; }
+.patrol-loc.active { border-color: #10b981; background: rgba(16,185,129,.14); box-shadow: inset 0 0 0 1px rgba(16,185,129,.45); }
+.patrol-loc.locked { opacity: .48; }
+.patrol-loc b { display: block; font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.patrol-loc small { display: block; font-size: .64rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

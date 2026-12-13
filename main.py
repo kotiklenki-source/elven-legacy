@@ -97,6 +97,22 @@ def init_db() -> None:
                 last_claim_ts INTEGER NOT NULL,
                 quick_runs_today INTEGER NOT NULL DEFAULT 0,
                 last_quick_date TEXT NOT NULL DEFAULT '',
+                active_location TEXT NOT NULL DEFAULT 'grove',
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        pcols = {r["name"] for r in conn.execute("PRAGMA table_info(patrol_state)").fetchall()}
+        if "active_location" not in pcols:
+            conn.execute("ALTER TABLE patrol_state ADD COLUMN active_location TEXT NOT NULL DEFAULT 'grove'")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_reagents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                reagent_key TEXT NOT NULL,
+                amount INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, reagent_key),
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
             """
@@ -415,6 +431,37 @@ PATROL_QUICK_MAX_DAILY = 5
 PATROL_QUICK_ENERGY_COST = 20
 PATROL_QUICK_HOURS = 2
 
+REAGENT_DEFS = [
+    {"key": "herb",          "name": "Травы рощи",       "emoji": "🌿"},
+    {"key": "ash_dust",      "name": "Огненная пыль",    "emoji": "🔥"},
+    {"key": "stone_essence", "name": "Каменная эссенция","emoji": "🪨"},
+    {"key": "rune_powder",   "name": "Рунический порошок","emoji": "✨"},
+]
+REAGENT_MAP = {r["key"]: r for r in REAGENT_DEFS}
+
+PATROL_LOCATIONS = [
+    {"key": "grove",         "name": "Лесная роща",       "req_lvl": 1,  "req_ch": 0,  "mult": 1.0,  "reagent": "herb",          "reagent_hr": 3, "icon": "locations/loc_forest.webp"},
+    {"key": "ashlands",      "name": "Пепельные пустоши", "req_lvl": 15, "req_ch": 5,  "mult": 1.35, "reagent": "ash_dust",      "reagent_hr": 2, "icon": "locations/loc_ash_waste.webp"},
+    {"key": "deep_caves",    "name": "Глубинные копи",    "req_lvl": 30, "req_ch": 10, "mult": 1.75, "reagent": "stone_essence", "reagent_hr": 2, "icon": "locations/loc_crystal_mines.webp"},
+    {"key": "ancient_ruins", "name": "Древние руины",     "req_lvl": 50, "req_ch": 15, "mult": 2.25, "reagent": "rune_powder",   "reagent_hr": 2, "icon": "locations/loc_ruins.webp"},
+]
+PATROL_LOC_MAP = {l["key"]: l for l in PATROL_LOCATIONS}
+
+ALCHEMY_RECIPES = {
+    "heal": {"gold": 60,  "reagent": "herb",          "reagent_cost": 2},
+    "bomb": {"gold": 80,  "reagent": "ash_dust",      "reagent_cost": 2},
+    "skin": {"gold": 75,  "reagent": "stone_essence", "reagent_cost": 2},
+    "rage": {"gold": 100, "reagent": "rune_powder",   "reagent_cost": 2},
+}
+
+
+class PatrolSelectPayload(BaseModel):
+    location_key: str
+
+
+class AlchemyCraftPayload(BaseModel):
+    potion_key: str
+
 MINE_MAX_LEVEL = 35
 MINE_BOOST_ENERGY_COST = 15
 MINE_BOOST_DURATION_MS = 2 * 3600 * 1000
@@ -439,12 +486,38 @@ def _progress_from_save(save_obj: Optional[dict[str, Any]], user_lord_lvl: int =
     return lvl, chapters
 
 
-def patrol_hourly_rates(lord_lvl: int, chapters: int) -> dict[str, int]:
+def ensure_user_reagents(conn: sqlite3.Connection, user_id: int) -> None:
+    existing = {
+        r["reagent_key"]
+        for r in conn.execute("SELECT reagent_key FROM user_reagents WHERE user_id = ?", (user_id,)).fetchall()
+    }
+    for rg in REAGENT_DEFS:
+        if rg["key"] not in existing:
+            conn.execute(
+                "INSERT INTO user_reagents (user_id, reagent_key, amount) VALUES (?, ?, 0)",
+                (user_id, rg["key"]),
+            )
+
+
+def get_user_reagents(conn: sqlite3.Connection, user_id: int) -> dict[str, int]:
+    ensure_user_reagents(conn, user_id)
+    rows = conn.execute("SELECT reagent_key, amount FROM user_reagents WHERE user_id = ?", (user_id,)).fetchall()
+    res = {r["key"]: 0 for r in REAGENT_DEFS}
+    for row in rows:
+        if row["reagent_key"] in res:
+            res[row["reagent_key"]] = int(row["amount"])
+    return res
+
+
+def patrol_hourly_rates(lord_lvl: int, chapters: int, loc_key: str = "grove") -> dict[str, int]:
+    loc = PATROL_LOC_MAP.get(loc_key, PATROL_LOCATIONS[0])
+    m = loc["mult"]
     return {
-        "gold": 120 + lord_lvl * 18 + chapters * 45,
-        "xp": 30 + lord_lvl * 6 + chapters * 14,
-        "ore": 3 + chapters + lord_lvl // 4,
-        "scrolls": 2 + chapters // 2 + lord_lvl // 8,
+        "gold": int(round((120 + lord_lvl * 18 + chapters * 45) * m)),
+        "xp": int(round((30 + lord_lvl * 6 + chapters * 14) * m)),
+        "ore": int(round((3 + chapters + lord_lvl // 4) * m)),
+        "scrolls": int(round((2 + chapters // 2 + lord_lvl // 8) * m)),
+        "reagent": int(loc["reagent_hr"]),
     }
 
 
@@ -453,7 +526,7 @@ def ensure_patrol_state(conn: sqlite3.Connection, user_id: int, now_ms: int) -> 
     row = conn.execute("SELECT * FROM patrol_state WHERE user_id = ?", (user_id,)).fetchone()
     if not row:
         conn.execute(
-            "INSERT INTO patrol_state (user_id, last_claim_ts, quick_runs_today, last_quick_date) VALUES (?, ?, 0, ?)",
+            "INSERT INTO patrol_state (user_id, last_claim_ts, quick_runs_today, last_quick_date, active_location) VALUES (?, ?, 0, ?, 'grove')",
             (user_id, now_ms, today),
         )
         row = conn.execute("SELECT * FROM patrol_state WHERE user_id = ?", (user_id,)).fetchone()
@@ -469,13 +542,30 @@ def ensure_patrol_state(conn: sqlite3.Connection, user_id: int, now_ms: int) -> 
 def get_patrol_payload(conn: sqlite3.Connection, user_id: int, save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> dict[str, Any]:
     now_ms = utc_now_ms()
     row = ensure_patrol_state(conn, user_id, now_ms)
+    reagents = get_user_reagents(conn, user_id)
     lord_lvl, chapters = _progress_from_save(save_obj, user_lord_lvl)
-    rates = patrol_hourly_rates(lord_lvl, chapters)
+    active_loc_key = row["active_location"] if (row["active_location"] in PATROL_LOC_MAP) else "grove"
+    active_loc = PATROL_LOC_MAP[active_loc_key]
+    rates = patrol_hourly_rates(lord_lvl, chapters, active_loc_key)
     elapsed_sec = min(PATROL_CAP_SEC, max(0, (now_ms - int(row["last_claim_ts"])) // 1000))
     hours = elapsed_sec / 3600.0
     pending = {k: int(v * hours) for k, v in rates.items()}
     can_claim = elapsed_sec >= PATROL_MIN_CLAIM_SEC and any(val > 0 for val in pending.values())
+    locations = []
+    for l in PATROL_LOCATIONS:
+        rg = REAGENT_MAP[l["reagent"]]
+        locations.append({
+            **l,
+            "unlocked": (lord_lvl >= l["req_lvl"]) or (chapters >= l["req_ch"]),
+            "reagent_name": rg["name"],
+            "reagent_emoji": rg["emoji"],
+        })
+    rg_active = REAGENT_MAP[active_loc["reagent"]]
     return {
+        "active_location": active_loc_key,
+        "active_reagent": {"key": rg_active["key"], "name": rg_active["name"], "emoji": rg_active["emoji"]},
+        "locations": locations,
+        "reagents": reagents,
         "last_claim_ts": int(row["last_claim_ts"]),
         "elapsed_sec": int(elapsed_sec),
         "cap_sec": PATROL_CAP_SEC,
@@ -1043,10 +1133,15 @@ async def claim_patrol(user: sqlite3.Row = Depends(get_current_user)):
             raise HTTPException(status_code=400, detail="Патруль должен идти минимум 5 минут")
 
         claimed = patrol["pending"]
+        rg_key = patrol["active_reagent"]["key"]
         save_obj["gold"] = int(save_obj.get("gold") or 0) + claimed["gold"]
         save_obj["ore"] = int(save_obj.get("ore") or 0) + claimed["ore"]
         save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + claimed["scrolls"]
 
+        conn.execute(
+            "UPDATE user_reagents SET amount = amount + ? WHERE user_id = ? AND reagent_key = ?",
+            (int(claimed.get("reagent") or 0), user["id"], rg_key),
+        )
         conn.execute("UPDATE patrol_state SET last_claim_ts = ? WHERE user_id = ?", (now_ms, user["id"]))
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -1057,10 +1152,65 @@ async def claim_patrol(user: sqlite3.Row = Depends(get_current_user)):
 
     return {
         "ok": True,
-        "claimed": claimed,
+        "claimed": {**claimed, "reagent_key": rg_key, "reagent_emoji": patrol["active_reagent"]["emoji"]},
         "gold": save_obj["gold"],
         "ore": save_obj["ore"],
         "scrolls": save_obj["scrolls"],
+        "patrol": new_patrol,
+        "server_time_ms": now_ms,
+    }
+
+
+@app.post("/api/patrol/select")
+async def select_patrol_location(payload: PatrolSelectPayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.location_key not in PATROL_LOC_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестная локация патруля")
+
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    lord_lvl, chapters = _progress_from_save(save_obj, user["lord_level"])
+    loc = PATROL_LOC_MAP[payload.location_key]
+    if lord_lvl < loc["req_lvl"] and chapters < loc["req_ch"]:
+        raise HTTPException(status_code=400, detail=f"Откроется на {loc['req_lvl']} ур. Лорда или {loc['req_ch']} гл. Похода")
+
+    auto_claimed = None
+    with get_db() as conn:
+        patrol = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        if patrol["active_location"] != payload.location_key:
+            if patrol["elapsed_sec"] >= PATROL_MIN_CLAIM_SEC:
+                c = patrol["pending"]
+                rg_key = patrol["active_reagent"]["key"]
+                save_obj["gold"] = int(save_obj.get("gold") or 0) + c["gold"]
+                save_obj["ore"] = int(save_obj.get("ore") or 0) + c["ore"]
+                save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + c["scrolls"]
+                conn.execute(
+                    "UPDATE user_reagents SET amount = amount + ? WHERE user_id = ? AND reagent_key = ?",
+                    (int(c.get("reagent") or 0), user["id"], rg_key),
+                )
+                conn.execute(
+                    "UPDATE patrol_state SET active_location = ?, last_claim_ts = ? WHERE user_id = ?",
+                    (payload.location_key, now_ms, user["id"]),
+                )
+                conn.execute(
+                    "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+                )
+                auto_claimed = {**c, "reagent_key": rg_key, "reagent_emoji": patrol["active_reagent"]["emoji"]}
+            else:
+                conn.execute(
+                    "UPDATE patrol_state SET active_location = ? WHERE user_id = ?",
+                    (payload.location_key, user["id"]),
+                )
+        new_patrol = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {
+        "ok": True,
+        "auto_claimed": auto_claimed,
+        "gold": int(save_obj.get("gold") or 0),
+        "ore": int(save_obj.get("ore") or 0),
+        "scrolls": int(save_obj.get("scrolls") or 0),
         "patrol": new_patrol,
         "server_time_ms": now_ms,
     }
@@ -1081,12 +1231,17 @@ async def quick_patrol(user: sqlite3.Row = Depends(get_current_user)):
             raise HTTPException(status_code=400, detail=f"Нужно {PATROL_QUICK_ENERGY_COST} энергии")
 
         rates = patrol["rates"]
+        rg_key = patrol["active_reagent"]["key"]
         claimed = {k: int(v * PATROL_QUICK_HOURS) for k, v in rates.items()}
         save_obj["energy"] = cur_en - PATROL_QUICK_ENERGY_COST
         save_obj["gold"] = int(save_obj.get("gold") or 0) + claimed["gold"]
         save_obj["ore"] = int(save_obj.get("ore") or 0) + claimed["ore"]
         save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + claimed["scrolls"]
 
+        conn.execute(
+            "UPDATE user_reagents SET amount = amount + ? WHERE user_id = ? AND reagent_key = ?",
+            (int(claimed.get("reagent") or 0), user["id"], rg_key),
+        )
         conn.execute(
             "UPDATE patrol_state SET quick_runs_today = quick_runs_today + 1 WHERE user_id = ?",
             (user["id"],),
@@ -1100,12 +1255,59 @@ async def quick_patrol(user: sqlite3.Row = Depends(get_current_user)):
 
     return {
         "ok": True,
-        "claimed": claimed,
+        "claimed": {**claimed, "reagent_key": rg_key, "reagent_emoji": patrol["active_reagent"]["emoji"]},
         "energy": save_obj["energy"],
         "gold": save_obj["gold"],
         "ore": save_obj["ore"],
         "scrolls": save_obj["scrolls"],
         "patrol": new_patrol,
+        "server_time_ms": now_ms,
+    }
+
+
+@app.post("/api/alchemy/craft")
+async def craft_alchemy_potion(payload: AlchemyCraftPayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.potion_key not in ALCHEMY_RECIPES:
+        raise HTTPException(status_code=400, detail="Неизвестный рецепт алхимии")
+
+    rec = ALCHEMY_RECIPES[payload.potion_key]
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+
+    with get_db() as conn:
+        reagents = get_user_reagents(conn, user["id"])
+        cur_gold = int(save_obj.get("gold") or 0)
+        cur_rg = int(reagents.get(rec["reagent"]) or 0)
+        if cur_gold < rec["gold"] or cur_rg < rec["reagent_cost"]:
+            rg_info = REAGENT_MAP[rec["reagent"]]
+            raise HTTPException(
+                status_code=400,
+                detail=f"Нужно {rec['reagent_cost']} {rg_info['name']} и {rec['gold']} золота",
+            )
+
+        save_obj["gold"] = cur_gold - rec["gold"]
+        potions = dict(save_obj.get("potions") or {"heal": 0, "bomb": 0, "skin": 0, "rage": 0})
+        potions[payload.potion_key] = int(potions.get(payload.potion_key) or 0) + 1
+        save_obj["potions"] = potions
+
+        conn.execute(
+            "UPDATE user_reagents SET amount = amount - ? WHERE user_id = ? AND reagent_key = ?",
+            (rec["reagent_cost"], user["id"], rec["reagent"]),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_reagents = get_user_reagents(conn, user["id"])
+        conn.commit()
+
+    return {
+        "ok": True,
+        "potion_key": payload.potion_key,
+        "gold": save_obj["gold"],
+        "potions": save_obj["potions"],
+        "reagents": new_reagents,
         "server_time_ms": now_ms,
     }
 
