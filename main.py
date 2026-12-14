@@ -4,6 +4,7 @@ import json
 import random
 import secrets
 import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -31,10 +32,15 @@ def utc_now_ms() -> int:
     return int(datetime.now(timezone.utc).timestamp() * 1000)
 
 
-def get_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+@contextmanager
+def get_db():
+    conn = sqlite3.connect(str(DB_PATH), timeout=10.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
-    return conn
+    conn.execute("PRAGMA busy_timeout = 5000")
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def init_db() -> None:
@@ -132,6 +138,12 @@ def init_db() -> None:
             """
         )
         conn.commit()
+        try:
+            jm = conn.execute("PRAGMA journal_mode").fetchone()
+            if jm and str(jm[0]).lower() == "wal":
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
 
 
 def hash_password(password: str) -> str:
@@ -198,6 +210,7 @@ class SavePayload(BaseModel):
     save_json: dict[str, Any]
     lord_level: int = 1
     total_power: int = 0
+    force: bool = False
 
 
 class AdRewardPayload(BaseModel):
@@ -898,15 +911,31 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
 async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_current_user)):
     now_iso = utc_now_iso()
     now_ms = utc_now_ms()
-    save_obj = payload.save_json
+    save_obj = dict(payload.save_json)
     if isinstance(save_obj.get("energyTs"), (int, float)) and save_obj["energyTs"] > now_ms:
         save_obj["energyTs"] = now_ms
 
+    incoming_rev = int(save_obj.get("_rev") or 0)
     lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or payload.lord_level or 1))
     total_power = max(0, int(payload.total_power or 0))
-    save_text = json.dumps(save_obj, ensure_ascii=False)
 
     with get_db() as conn:
+        row = conn.execute("SELECT save_json FROM users WHERE id = ?", (user["id"],)).fetchone()
+        cur_obj = json.loads(row["save_json"]) if (row and row["save_json"]) else {}
+        cur_rev = int(cur_obj.get("_rev") or 0)
+
+        if not payload.force and cur_rev > 0 and incoming_rev < cur_rev:
+            return {
+                "ok": False,
+                "stale": True,
+                "save_json": cur_obj,
+                "_rev": cur_rev,
+                "server_time_ms": now_ms,
+            }
+
+        new_rev = max(cur_rev, incoming_rev) + 1
+        save_obj["_rev"] = new_rev
+        save_text = json.dumps(save_obj, ensure_ascii=False)
         conn.execute(
             """
             UPDATE users
@@ -917,7 +946,7 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
         )
         conn.commit()
 
-    return {"ok": True, "server_time_ms": now_ms}
+    return {"ok": True, "_rev": new_rev, "server_time_ms": now_ms}
 
 
 @app.post("/api/claim-ad-reward")

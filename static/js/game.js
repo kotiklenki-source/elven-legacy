@@ -8,6 +8,8 @@ let currentUser = null;
 let serverOffsetMs = 0;
 let saveDebounceTimer = null;
 let isSavingServer = false;
+let isOfflineMode = false;
+let pushSavePromise = null;
 const serverNow = () => Date.now() + serverOffsetMs;
 function syncServerTime(ms) {
   if (typeof ms === 'number' && ms > 0) serverOffsetMs = ms - Date.now();
@@ -154,42 +156,58 @@ function loadState() {
   return normalizeSaveObj(getLocalSaveRaw());
 }
 
-async function pushSaveToServer() {
-  if (!authToken || !state) return;
+async function pushSaveToServer(keepalive, force) {
+  if (!authToken || !state || isOfflineMode) return;
   isSavingServer = true;
-  try {
-    const res = await fetch('/api/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
-      body: JSON.stringify({
-        save_json: state,
-        lord_level: state.player.level,
-        total_power: lordPower() + squadPower()
-      })
-    });
-    if (res.status === 401) {
-      logout(true);
-      return;
+  const run = (async () => {
+    try {
+      const res = await fetch('/api/save', {
+        method: 'POST',
+        keepalive: !!keepalive,
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+        body: JSON.stringify({
+          save_json: state,
+          lord_level: state.player.level,
+          total_power: lordPower() + squadPower(),
+          force: !!force
+        })
+      });
+      if (res.status === 401) {
+        logout(true);
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        syncServerTime(data.server_time_ms);
+        if (data.stale && data.save_json) {
+          state = normalizeSaveObj(data.save_json);
+          try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+          render();
+        } else if (typeof data._rev === 'number') {
+          state._rev = data._rev;
+          try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+        }
+      }
+    } catch (e) {
+      console.warn('Server save failed:', e);
+    } finally {
+      isSavingServer = false;
+      pushSavePromise = null;
     }
-    if (res.ok) {
-      const data = await res.json();
-      syncServerTime(data.server_time_ms);
-    }
-  } catch (e) {
-    console.warn('Server save failed:', e);
-  } finally {
-    isSavingServer = false;
-  }
+  })();
+  pushSavePromise = run;
+  return run;
 }
 
-function save(immediate) {
+function save(immediate, force) {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-  if (!authToken) return;
+  if (!authToken || isOfflineMode) return;
   clearTimeout(saveDebounceTimer);
+  saveDebounceTimer = null;
   if (immediate) {
-    pushSaveToServer();
+    pushSaveToServer(false, !!force);
   } else {
-    saveDebounceTimer = setTimeout(() => { pushSaveToServer(); }, 2200);
+    saveDebounceTimer = setTimeout(() => { saveDebounceTimer = null; pushSaveToServer(false, false); }, 2200);
   }
 }
 
@@ -893,7 +911,7 @@ function blitzHunt(idx, times) {
     ${dropStr ? ` · ${dropStr}` : ''}
     ${sum.cards.length ? `<br>Дубликаты: ${sum.cards.map(t => `<span class="inline-token" style="color:#d8b4fe">🃏 <b>${t}</b></span>`).join(', ')}` : ''}
     ${sum.ingots ? `<br><b class="inline-token" style="color:#fde047">Редкая находка: +${sum.ingots} 🟨!</b>` : ''}`;
-  save();
+  save(true);
   render();
   toast(`⚡ Блиц ${loc.name}: +${fmt(sum.gold)} 🪙, +${sum.scrolls} 📜${sum.ingots ? `, +${sum.ingots} 🟨!` : ''}`, 'blitz_' + loc.id, times);
 }
@@ -1340,7 +1358,7 @@ function resetAll() {
   ui.cardId = null;
   ui.huntLootHtml = '';
   state = defaultState();
-  save(true); render();
+  save(true, true); render();
   toast('Прогресс сброшен', 'reset_all');
 }
 
@@ -2586,6 +2604,9 @@ async function flushSaveIfPending() {
     saveDebounceTimer = null;
     await pushSaveToServer();
   }
+  if (pushSavePromise) {
+    await pushSavePromise;
+  }
 }
 async function enhanceEquip(slotKey) {
   if (!authToken) return toast('Войдите в аккаунт для сохранения экипировки', 'eq_auth');
@@ -3522,6 +3543,7 @@ async function submitAuth(e) {
     }
     authToken = data.token;
     currentUser = data.username;
+    isOfflineMode = false;
     localStorage.setItem(TOKEN_KEY, authToken);
     syncServerTime(data.server_time_ms);
     state = data.save_json ? normalizeSaveObj(data.save_json) : defaultState();
@@ -3582,6 +3604,7 @@ async function bootGame() {
     }
     const data = await res.json();
     currentUser = data.username;
+    isOfflineMode = false;
     syncServerTime(data.server_time_ms);
     state = data.save_json ? normalizeSaveObj(data.save_json) : defaultState();
     if (data.equipment) lordEquip = data.equipment;
@@ -3594,11 +3617,23 @@ async function bootGame() {
     syncEnergy();
     render();
   } catch (e) {
+    isOfflineMode = true;
     state = loadState();
     syncEnergy();
     render();
-    toast('Оффлайн-режим: нет связи с сервером', 'offline');
+    toast('Оффлайн-режим: нет связи с сервером (повтор через 5с)', 'offline');
+    setTimeout(() => { if (isOfflineMode && authToken) bootGame(); }, 5000);
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    if (saveDebounceTimer && authToken && !isOfflineMode) {
+      clearTimeout(saveDebounceTimer);
+      saveDebounceTimer = null;
+      pushSaveToServer(true);
+    }
+  });
 }
 
 if (typeof document !== 'undefined' && $('hud')) {
