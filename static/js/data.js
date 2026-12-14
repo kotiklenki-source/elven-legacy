@@ -62,12 +62,12 @@ const TALENTS = {
 
 const MAX_LEVEL = 300;
 const CARD_RARITIES = {
-  1: { rank: 1, id: 'common',    dot: '🟢', name: 'Обычная',     short: 'Обычн.',  color: '#22c55e', mult: 1.00, bonusPct: 0,   maxLvl: 50,  starCosts: [2, 3, 4, 5, 6],      breakIngots: 5,   breakGold: 2500 },
-  2: { rank: 2, id: 'uncommon',  dot: '💚', name: 'Необычная',   short: 'Необыч.', color: '#10b981', mult: 1.18, bonusPct: 18,  maxLvl: 100, starCosts: [3, 5, 7, 9, 11],     breakIngots: 15,  breakGold: 8000 },
-  3: { rank: 3, id: 'rare',      dot: '🔵', name: 'Редкая',      short: 'Редк.',   color: '#38bdf8', mult: 1.40, bonusPct: 40,  maxLvl: 150, starCosts: [5, 8, 11, 14, 17],   breakIngots: 40,  breakGold: 25000 },
-  4: { rank: 4, id: 'epic',      dot: '🟣', name: 'Эпическая',   short: 'Эпич.',   color: '#c084fc', mult: 1.75, bonusPct: 75,  maxLvl: 200, starCosts: [8, 12, 16, 20, 24],  breakIngots: 100, breakGold: 75000 },
-  5: { rank: 5, id: 'legendary', dot: '🟡', name: 'Легендарная', short: 'Легенд.', color: '#facc15', mult: 2.25, bonusPct: 125, maxLvl: 250, starCosts: [12, 18, 24, 30, 36], breakIngots: 250, breakGold: 200000 },
-  6: { rank: 6, id: 'mythic',    dot: '🔴', name: 'Мифическая',  short: 'Миф.',    color: '#fb7185', mult: 3.00, bonusPct: 200, maxLvl: 300, starCosts: [15, 22, 30, 38, 45], breakIngots: 0,   breakGold: 0 }
+  1: { rank: 1, id: 'common',    name: 'Обычная',     short: 'Обычн.',  color: '#22c55e', mult: 1.00, bonusPct: 0,   maxLvl: 50,  starCosts: [2, 3, 4, 5, 6],      breakIngots: 5,   breakGold: 2500 },
+  2: { rank: 2, id: 'uncommon',  name: 'Необычная',   short: 'Необыч.', color: '#10b981', mult: 1.18, bonusPct: 18,  maxLvl: 100, starCosts: [3, 5, 7, 9, 11],     breakIngots: 15,  breakGold: 8000 },
+  3: { rank: 3, id: 'rare',      name: 'Редкая',      short: 'Редк.',   color: '#38bdf8', mult: 1.40, bonusPct: 40,  maxLvl: 150, starCosts: [5, 8, 11, 14, 17],   breakIngots: 40,  breakGold: 25000 },
+  4: { rank: 4, id: 'epic',      name: 'Эпическая',   short: 'Эпич.',   color: '#c084fc', mult: 1.75, bonusPct: 75,  maxLvl: 200, starCosts: [8, 12, 16, 20, 24],  breakIngots: 100, breakGold: 75000 },
+  5: { rank: 5, id: 'legendary', name: 'Легендарная', short: 'Легенд.', color: '#facc15', mult: 2.25, bonusPct: 125, maxLvl: 250, starCosts: [12, 18, 24, 30, 36], breakIngots: 250, breakGold: 200000 },
+  6: { rank: 6, id: 'mythic',    name: 'Мифическая',  short: 'Миф.',    color: '#fb7185', mult: 3.00, bonusPct: 200, maxLvl: 300, starCosts: [15, 22, 30, 38, 45], breakIngots: 0,   breakGold: 0 }
 };
 const MAX_RANK = 6;
 const MAX_STARS = 5;

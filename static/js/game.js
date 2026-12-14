@@ -324,9 +324,13 @@ const cardRarity = c => CARD_RARITIES[clamp((c && c.rank) || 1, 1, MAX_RANK)];
 const rankLevelCap = rank => (CARD_RARITIES[clamp(rank || 1, 1, MAX_RANK)]).maxLvl;
 const accountCardCap = (lvl = state.player.level) => Math.min(MAX_LEVEL, lvl * 10);
 const cardLevelCap = card => Math.min(rankLevelCap(card.rank), accountCardCap());
+const rarityDot = rank => {
+  const r = CARD_RARITIES[clamp(rank || 1, 1, MAX_RANK)];
+  return `<span class="rarity-dot rarity-${r.id}"></span>`;
+};
 const rarityBadge = (rank, full) => {
   const r = CARD_RARITIES[clamp(rank || 1, 1, MAX_RANK)];
-  return `<span class="rar-badge rar-b-${r.rank}">${r.dot} ${full ? r.name : r.short}</span>`;
+  return `<span class="rar-badge rar-b-${r.rank}">${rarityDot(r.rank)} ${full ? r.name : r.short}</span>`;
 };
 const clanBonusPct = () => state.clan ? state.clan.level * 4 : 0;
 const clanMult = () => 1 + clanBonusPct() / 100;
@@ -1150,7 +1154,7 @@ function starUp(id) {
   c.stars = 0;
   const nr = cardRarity(c);
   save(true); render();
-  toast(`ПРОРЫВ РАНГА! ${u.name} → ${nr.dot} ${nr.name} 0/5★ (+${nr.bonusPct}% статов, макс. ${nr.maxLvl} ур.)`, 'card_brk_' + id, 1);
+  toast(`ПРОРЫВ РАНГА! ${u.name} → ${rarityDot(nr.rank)} ${nr.name} 0/5★ (+${nr.bonusPct}% статов, макс. ${nr.maxLvl} ур.)`, 'card_brk_' + id, 1);
 }
 
 function polishUp(id) {
@@ -1472,7 +1476,7 @@ function renderHUD() {
   $('hud').innerHTML = rich(`
     <div class="hud-top">
       <div class="hud-bars">
-        <div class="xp-wrap">
+        <div class="xp-wrap xp-wrap-link" onclick="openProfileModal()" title="Открыть Профиль Лорда" role="button" tabindex="0">
           <div class="xp-label"><span><span class="lvl-pill">Ур. ${p.level}</span> Опыт Лорда</span><span>${fmt(p.xp)}/${fmt(need)}</span></div>
           ${bar(p.xp, need)}
         </div>
@@ -2117,7 +2121,7 @@ function renderCityForge() {
       bodyHtml = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
           <div style="font-size:.74rem">
-            ${fmtEquipStat(it.main_stat_type, it.main_stat_val)} · <span style="color:${it.rarity_color}">${it.rarity_name}</span>
+            ${fmtEquipStat(it.main_stat_type, it.main_stat_val)} · <span class="inline-token" style="color:${it.rarity_color}">${rarityDot(it.rarity || 1)} ${it.rarity_name}</span>
           </div>
           ${enhMax
             ? `<span class="b-lvl max">МАКС +15</span>`
@@ -2297,16 +2301,16 @@ function renderCardScreen(id) {
       </div>
 
       <div class="sys" style="border-color:${rar.color}66">
-        <h4><span class="inline-token">${gIcon('battle/star_upgrade.webp', 'sm')} Возвышение: ${rar.dot} ${rar.name} (${c.stars}/5★)</span><span class="muted">+5% HP/АТК за ★</span></h4>
+        <h4><span class="inline-token">${gIcon('battle/star_upgrade.webp', 'sm')} Возвышение: ${rarityDot(rar.rank)} ${rar.name} (${c.stars}/5★)</span><span class="muted">+5% HP/АТК за ★</span></h4>
         ${!isStarMax
           ? `<div class="muted">Звезда <b>${c.stars + 1}/5★</b> (+5% к HP и Атаке)<br>Дубликаты: <b style="color:${c.dupes >= dupNeed ? '#86efac' : '#fca5a5'}">${c.dupes} / ${dupNeed}</b></div>
              <button class="btn" style="margin-top:6px" ${canStar ? '' : 'disabled'} onclick="starUp('${id}')"><span class="inline-token">${gIcon('battle/star_upgrade.webp', 'sm')} Повысить звезду ${c.stars}★ → ${c.stars + 1}★ (${dupNeed} дубл.)</span></button>`
           : (nextRar
-              ? `<div class="muted" style="color:#fde047">Достигнуто 5/5★! Готово к прорыву в <b style="color:${nextRar.color}">${nextRar.dot} ${nextRar.name}</b> (+${nextRar.bonusPct}% статов, макс. ${nextRar.maxLvl} ур., сброс на 0/5★)<br>
+              ? `<div class="muted" style="color:#fde047">Достигнуто 5/5★! Готово к прорыву в <b class="inline-token" style="color:${nextRar.color}">${rarityDot(nextRar.rank)} ${nextRar.name}</b> (+${nextRar.bonusPct}% статов, макс. ${nextRar.maxLvl} ур., сброс на 0/5★)<br>
                  Цена: <b class="inline-token" style="color:${state.ingots >= rar.breakIngots ? '#fde047' : '#fca5a5'}">${rar.breakIngots} 🟨</b> + <b class="inline-token" style="color:${state.gold >= rar.breakGold ? '#86efac' : '#fca5a5'}">${fmt(rar.breakGold)} 🪙</b></div>
                  <button class="btn btn-gold" style="margin-top:6px" ${canBreak ? '' : 'disabled'} onclick="starUp('${id}')"><span class="inline-token">${gIcon('battle/rank_breakthrough.webp', 'sm')} Прорыв ранга (<span class="inline-token">${rar.breakIngots} 🟨</span> + <span class="inline-token">${fmt(rar.breakGold)} 🪙</span>)</span></button>`
-              : `<div class="muted" style="color:#fda4af">🔴 Достигнута высшая <b>Мифическая 5★</b> (+200% ранга + 25% звёзд, потолок 300 ур.)!</div>
-                 <button class="btn btn-ghost" style="margin-top:6px" disabled>🔴 МИФИЧЕСКИЙ 5★ (МАКСИМУМ)</button>`)}
+              : `<div class="muted" style="color:#fda4af"><span class="inline-token">${rarityDot(6)} Достигнута высшая <b>Мифическая 5★</b></span> (+200% ранга + 25% звёзд, потолок 300 ур.)!</div>
+                 <button class="btn btn-ghost" style="margin-top:6px" disabled><span class="inline-token">${rarityDot(6)} МИФИЧЕСКИЙ 5★ (МАКСИМУМ)</span></button>`)}
       </div>
 
       <div class="sys"><h4><span class="inline-token">${gIcon('battle/laminate_card.webp', 'sm')} Ламинирование +${c.polish} / ${MAX_POLISH}</span></h4>
@@ -2368,7 +2372,7 @@ function renderArmy() {
     const fi = buildAlly(u.id), el = ELEMENTS[c.element], rar = cardRarity(c);
     return `<div class="u-card rar-${rar.rank} ${state.squad.includes(u.id) ? 'insquad' : ''}" onclick="openCard('${u.id}')">
       <div class="u-art">${img(u.file, c.element, u.cls)}<span class="badge b-tl" style="color:${el.color}">T${u.tier} ${el.emoji}</span><span class="badge b-tr">Ур.${c.level}</span>
-      <span class="badge b-bl rar-b-${rar.rank}">${rar.dot} ${rar.short}</span>${c.dupes ? `<span class="badge b-br">+${c.dupes} дубл.</span>` : ''}</div>
+      <span class="badge b-bl rar-b-${rar.rank}">${rarityDot(rar.rank)} ${rar.short}</span>${c.dupes ? `<span class="badge b-br">+${c.dupes} дубл.</span>` : ''}</div>
       <div class="u-body"><div class="u-name">${u.name}${state.squad.includes(u.id) ? ' <span style="color:#4ade80;font-size:.7rem">✓</span>' : ''}</div>${starsHtml(c.stars)}<div class="u-stats"><span class="inline-token">❤️ ${fmt(fi.maxHp)}</span> · <span class="inline-token">⚔️ ${fmt(fi.atk)}</span>${c.polish ? ` · +${c.polish}` : ''}</div></div></div>`;
   }).join('');
 
@@ -2433,13 +2437,13 @@ function renderInventory() {
 function renderHero() {
   const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
   const profBar = `
-    <div class="panel" style="padding:8px 10px;display:flex;align-items:center;gap:9px;cursor:pointer" onclick="openProfileModal()">
+    <div class="panel hero-prof-bar" onclick="openProfileModal()" title="Открыть Профиль Лорда" role="button" tabindex="0">
       <div class="lord-ava lframe-${fr.id}" style="width:40px;height:40px">${img(av.file, av.el, av.cls)}</div>
       <div style="flex:1;min-width:0">
-        <b>👑 ${lordDisplayName()}</b>
-        <div class="muted" style="font-size:.68rem">${ttl.name} · Мощь Лорда: ${fmt(lordPower())}</div>
+        <b class="hero-prof-name">👑 ${lordDisplayName()}</b>
+        <div class="muted hero-prof-meta">${ttl.name} · <span class="nowrap-pair">Мощь Лорда: <b style="color:#e2e8f0">${fmt(lordPower())}</b></span></div>
       </div>
-      <span class="hud-btn">Профиль ›</span>
+      <span class="hero-prof-chev" aria-hidden="true">›</span>
     </div>`;
   const subBar = profBar + `
     <div class="sub-tabs three">
@@ -2581,7 +2585,7 @@ function renderEquipModal() {
       </div>
       <div style="flex:1;min-width:0">
         <b style="font-size:.92rem">${it.name}</b>
-        <div style="font-size:.72rem;color:${it.rarity_color};font-weight:700">${it.label} · ${it.rarity_name} (+${it.enhance_level}/15)</div>
+        <div class="inline-token" style="font-size:.72rem;color:${it.rarity_color};font-weight:700">${rarityDot(it.rarity || 1)} ${it.label} · ${it.rarity_name} (+${it.enhance_level}/15)</div>
       </div>
       <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeEquipModal()">✕</button>
     </div>
