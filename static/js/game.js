@@ -511,14 +511,16 @@ function strike(f, t, B, second) {
     d *= 1.5; tags += ' 🔺стихия';
   }
   /* Защита от перелива крита (>100% -> шанс 💥 Сверхкрита: +50% к множителю крит. урона) */
+  let isCrit = false, critTag = '';
   if (f.crit >= 1 || Math.random() < f.crit) {
+    isCrit = true;
     const superChance = Math.max(0, f.crit - 1);
     if (superChance > 0 && (superChance >= 1 || Math.random() < superChance)) {
       d *= (f.critDmg + 0.5);
-      tags += ' <b style="color:#fb7185">💥 Сверхкрит!</b>';
+      critTag = ' <b style="color:#fb7185">💥 Сверхкрит!</b>';
     } else {
       d *= f.critDmg;
-      tags += ' 💥крит';
+      critTag = ' 💥крит';
     }
   }
   d *= 100 / (100 + t.armor * (1 - f.armorPen));
@@ -530,11 +532,15 @@ function strike(f, t, B, second) {
   }
   d = Math.max(1, Math.round(d));
   t.hp -= d;
-  if (second) tags += ` ${gIcon('battle/double_strike.webp', 'sm')}двойной`;
+  if (second) {
+    tags += ` <span class="inline-token">${gIcon('battle/double_strike.webp', 'sm')}${isCrit ? 'двойной крит' : 'двойной'}</span>`;
+  } else if (isCrit) {
+    tags += critTag;
+  }
   if (t.thorns && t.hp > 0) {
     const r = Math.round(d * t.thorns);
     f.hp -= r;
-    tags += ` 🌵−${r}`;
+    tags += ` <span class="inline-token">${gIcon('battle/thorns_reflect.webp', 'sm')}−${r}</span>`;
   }
   if (f.lifesteal) f.hp = Math.min(f.maxHp, f.hp + d * f.lifesteal);
   if (f.allyHeal) {
@@ -640,7 +646,7 @@ function buildCampaignFoe(g) {
   const fx = emptyFx();
   addFx(fx, el.fx);
   return {
-    uid: 'foe_' + g, unitId: foe.file, name: (si.boss ? '👹 ' : '') + foe.name,
+    uid: 'foe_' + g, unitId: foe.file, name: foe.name, isBoss: !!si.boss,
     file: foe.file, cls: foe.cls, tier: si.ch + 1,
     element: foe.el, color: el.color, strongVs: null,
     maxHp: foe.hp, hp: foe.hp, atk: foe.atk, armor: foe.armor,
@@ -1573,7 +1579,7 @@ function renderCitadel() {
     {
       id: 'campaign', icon: gIcon('battle/attack_swords.webp', 'md'), title: 'Поход (1 на 1)',
       sub: `20 глав дуэлей Лорда · Глав пройдено: ${chaptersClearedCount()}/20`,
-      status: cl >= TOTAL_STAGES ? 'Все 20 глав!' : `Этап ${nsi.id}${nsi.boss ? ' 👹' : ''}`,
+      status: cl >= TOTAL_STAGES ? 'Все 20 глав!' : `Этап ${nsi.id}${nsi.boss ? ` ${gIcon('battle/boss_key.webp', 'sm')}` : ''}`,
       badge: cl < TOTAL_STAGES && state.energy >= CAMPAIGN_ENERGY_COST ? '10⚡' : '', badgeCls: 'green'
     },
     {
@@ -1776,7 +1782,7 @@ function renderCampaign() {
           <span class="badge b-br" style="color:${ELEMENTS[si.foe.el].color}">T${si.foe.tier || 1}</span>
         </div>
         <div class="info">
-          <b>${done ? '✅ ' : (si.boss ? '👹 ' : '🐺 ')}${si.foe.name}</b> ${bossTag}<br>
+          <b>${done ? '✅ ' : (si.boss ? `${gIcon('battle/boss_key.webp', 'sm')} ` : `${gIcon('battle/enemy_beast.webp', 'sm')} `)}${si.foe.name}</b> ${bossTag}<br>
           ❤️ ${fmt(foe.maxHp)} · ⚔️ ${fmt(foe.atk)} · 🛡️ ${foe.armor} · Сила: <b style="color:${col}">${fmt(rec)}</b><br>
           Награда: <span class="inline-token">🪙 ${fmt(r.gold)}</span> · <span class="inline-token">${r.xp} ${gIcon('battle/xp_rune.webp', 'sm')}</span> · <span class="inline-token">🟨 ${si.boss ? (done ? 2 : r.ingots) : 1}</span>
         </div>
@@ -1789,7 +1795,7 @@ function renderCampaign() {
   }
 
   return `
-    <div class="screen-head"><b>🐺 Поход • Глава ${ch + 1}: ${chapObj.name}</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
+    <div class="screen-head"><b style="display:inline-flex;align-items:center;gap:6px">${gIcon('battle/attack_swords.webp', 'md')} Поход • Глава ${ch + 1}: ${chapObj.name}</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div>
     ${continueHtml}
     ${stages}`;
 }
@@ -2199,7 +2205,7 @@ function renderCityBuildings() {
   return `<div class="screen-head"><b>${gIcon('battle/bld_market.webp', 'md')} Постройки и Найм</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
     <div class="local-res-bar">${pill('🌲', state.wood, 'Древесина')}${pill('🪙', state.gold, 'Золото')}</div>
     <div class="b-grid">${bl}</div>
-    <div class="muted" style="margin-bottom:8px">Побеждай боссов глав в «🐺 Походе» для открытия новых воинов (T1–T${maxTier}). 🎲 При найме есть шанс выбить <b>🔵 Редкую</b>, <b>🟣 Эпическую</b>, <b>🟡 Легендарную</b> карту или <b>×2–×6 дубликатов</b>!</div>
+    <div class="muted" style="margin-bottom:8px">Побеждай боссов глав в «<span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} Походе</span>» для открытия новых воинов (T1–T${maxTier}). 🎲 При найме есть шанс выбить <b>🔵 Редкую</b>, <b>🟣 Эпическую</b>, <b>🟡 Легендарную</b> карту или <b>×2–×6 дубликатов</b>!</div>
     <div class="chips">${chips}</div><div class="units-grid">${grid}</div>`;
 }
 
@@ -2261,7 +2267,7 @@ function renderCardScreen(id) {
         <div class="u-art rar-${rar.rank}">${img(u.file, c.element, u.cls)}<span class="badge b-tl" style="color:${el.color}">T${u.tier} ${el.emoji}</span></div>
         <div style="flex:1;min-width:0">
           <div>${starsHtml(c.stars)} <span class="muted">· ${rar.name} (+${rar.bonusPct}% + ${c.stars * 5}%★) · макс. ${rar.maxLvl} ур.</span></div>
-          <div class="muted" style="margin:4px 0">${CLASSES[u.cls].icon} ${CLASSES[u.cls].name} · ${el.emoji} ${el.name}: ${el.passive}</div>
+          <div class="muted" style="margin:4px 0"><span class="inline-token">${gIcon(CLASSES[u.cls].icon, 'sm')} ${CLASSES[u.cls].name}</span> · ${el.emoji} ${el.name}: ${el.passive}</div>
           <div class="stat-grid">
             <span>❤️ HP: <b>${fmt(f.maxHp)}</b></span>
             <span class="inline-token">⚔️ Атака: <b>${fmt(f.atk)}</b></span>
@@ -2766,7 +2772,7 @@ function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin) {
     return `<div class="fighter ${dead ? 'dead' : ''}" style="border-color:${f.color}88">
       <div class="mini ${lordCls}" style="${ally ? '' : 'border-color:' + f.color}">${img(f.file, f.element, f.cls)}</div>
       <div class="f-info">
-        <div class="f-name" style="color:${f.color}" title="${f.name}">${f.name}</div>
+        <div class="f-name" style="color:${f.color}" title="${f.name}">${f.isBoss ? `${gIcon('battle/boss_key.webp', 'sm')} ` : ''}${f.name}</div>
         <div class="duel-hp-bar ${ally ? '' : 'enemy'}">
           <i style="width:${pct}%"></i>
           <span>❤️ ${fmt(hp)} / ${fmt(f.maxHp)}</span>
@@ -2828,7 +2834,7 @@ function startBattle(title, allies, waves, opts, onEnd) {
   $('battleLog').innerHTML = '';
   $('battleSummary').innerHTML = '';
   logLine(mode === 'lord'
-    ? `<b style="color:#fbbf24">🐺 Дуэль началась!</b> Используй удар Лорда или расходники.`
+    ? `<b style="color:#fbbf24">${gIcon('battle/attack_swords.webp', 'sm')} Дуэль началась!</b> Используй удар Лорда или расходники.`
     : `<b style="color:#fbbf24">⚔️ Волна 1/${waves.length}</b> — выбери цель 🎯 и нажми «Атаковать»`);
   renderBattle();
   renderControls();
