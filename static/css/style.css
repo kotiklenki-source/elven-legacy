@@ -396,13 +396,22 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .mine-acts .btn { padding: 7px 4px; font-size: .7rem; }
 .boost-pill { display: inline-flex; align-items: center; gap: 3px; background: rgba(251,191,36,.16); border: 1px solid rgba(251,191,36,.45); color: #fde047; font-size: .64rem; font-weight: 800; padding: 1px 6px; border-radius: 999px; white-space: nowrap; }
 .shop-item { display: flex; align-items: center; gap: 9px; background: var(--panel); border: 1px solid var(--border); border-radius: 11px; padding: 8px 10px; margin-bottom: 7px; }
-.patrol-locs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+.patrol-locs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
 .patrol-loc { background: #0a0e17; border: 1px solid var(--border); border-radius: 10px; padding: 7px; text-align: left; color: var(--text); cursor: pointer; display: flex; align-items: center; gap: 7px; min-width: 0; }
 .patrol-loc.active { border-color: #10b981; background: rgba(16,185,129,.14); box-shadow: inset 0 0 0 1px rgba(16,185,129,.45); }
 .patrol-loc.locked { opacity: .48; }
+.patrol-loc:disabled { cursor: not-allowed; }
 .patrol-loc b { display: block; font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .patrol-loc small { display: block; font-size: .64rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.patrol-loc small .game-icon.sm { width: 16px; height: 16px; }
+.patrol-loc small .game-icon.sm { width: 15px; height: 15px; }
+.patrol-durations { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
+.patrol-dur { background: #0a0e17; border: 1px solid var(--border); border-radius: 9px; padding: 6px 3px; color: var(--text); cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; text-align: center; }
+.patrol-dur.active { border-color: #38bdf8; background: rgba(56,189,248,.14); box-shadow: inset 0 0 0 1px rgba(56,189,248,.45); }
+.patrol-dur:disabled { opacity: .48; cursor: not-allowed; }
+.patrol-dur b { font-size: .78rem; white-space: nowrap; }
+.patrol-dur small { font-size: .62rem; color: #7dd3fc; white-space: nowrap; display: inline-flex; align-items: center; gap: 2px; }
+.patrol-dur small .game-icon.sm { width: 13px; height: 13px; }
+.patrol-dur .pd-bonus { font-size: .58rem; color: #fde047; font-weight: 700; white-space: nowrap; }
 
 /* ===== Эпохи и бонусы сетов экипировки ===== */
 .epoch-scout    { box-shadow: inset 0 0 10px rgba(34,197,94,.20); }
