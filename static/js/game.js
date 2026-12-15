@@ -491,10 +491,36 @@ const power = f => Math.round(f.maxHp * 0.25 + f.atk * 3 + f.armor * 2 + Math.mi
 const squadPower = () => activeSquadIds().reduce((s, id) => s + power(buildAlly(id)), 0);
 const lordPower = () => power(buildLord());
 
-function formatCritStat(critVal, critDmg) {
-  const pct = Math.round(critVal * 100);
-  if (pct <= 100) return `${pct}% ×${critDmg.toFixed(2)}`;
-  return `100% (+${pct - 100}% 💥Сверх) ×${critDmg.toFixed(2)}`;
+const EL_ICONS = {
+  common:   'talents/rune_nature.webp',
+  frost:    'talents/rune_frost.webp',
+  infernal: 'talents/rune_fire.webp',
+  ancient:  'talents/rune_light.webp',
+  void:     'talents/rune_void.webp'
+};
+const elIcon = (el, size = 'sm') => gIcon(EL_ICONS[el] || EL_ICONS.common, size);
+
+const BOSS_EL_ICONS = {
+  common:   'battle/lord_rank.webp',
+  frost:    'resources/boss_frost.webp',
+  infernal: 'resources/boss_fire.webp',
+  ancient:  'resources/boss_light.webp',
+  void:     'resources/boss_void.webp'
+};
+const bossIcon = (el, size = 'sm') => gIcon(BOSS_EL_ICONS[el] || BOSS_EL_ICONS.common, size);
+
+function renderCritMetrics(critVal, critDmg, inlineMode) {
+  const totalPct = Math.round(critVal * 100);
+  const basePct = Math.min(100, totalPct);
+  const superPct = Math.max(0, totalPct - 100);
+  const parts = [
+    `<span class="inline-token">🎯 Крит: <b>${basePct}%</b></span>`
+  ];
+  if (superPct > 0) {
+    parts.push(`<span class="inline-token" style="color:#fb7185">${gIcon('battle/crit_spark.webp', 'sm')} Сверхкрит: <b>+${superPct}%</b></span>`);
+  }
+  parts.push(`<span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} Крит. урон: <b>×${critDmg.toFixed(2)}</b></span>`);
+  return inlineMode ? parts.join(' ') : parts.join('');
 }
 
 /* ============ БОЕВАЯ СИСТЕМА (Поддержка 1v1 Лорда и 5v5 Отряда + Сверхкрит) ============ */
@@ -521,10 +547,10 @@ function strike(f, t, B, second) {
     const superChance = Math.max(0, f.crit - 1);
     if (superChance > 0 && (superChance >= 1 || Math.random() < superChance)) {
       d *= (f.critDmg + 0.5);
-      critTag = ' <b style="color:#fb7185">💥 Сверхкрит!</b>';
+      critTag = ` <span class="inline-token" style="color:#fb7185"><b>${gIcon('battle/crit_spark.webp', 'sm')} Сверхкрит!</b></span>`;
     } else {
       d *= f.critDmg;
-      critTag = ' 💥крит';
+      critTag = ` <span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} крит</span>`;
     }
   }
   d *= 100 / (100 + t.armor * (1 - f.armorPen));
@@ -771,7 +797,7 @@ function renderChapterChestModal() {
         👑 Крупный буст Опыта Лорда · 🪙 Золото · 📜 Свитки опыта<br>
         🟨 Золотые слитки · 💎 Самоцветы · шанс <b>18%</b> на дубликат воина
       </div>
-      <button class="btn btn-gold" ${state.keys < 1 ? 'disabled' : ''} onclick="claimOpenChapterChest()">🎁 Открыть ящик (1 🗝️)</button>
+      <button class="btn btn-gold" ${state.keys < 1 ? 'disabled' : ''} onclick="claimOpenChapterChest()"><span class="inline-token">${gIcon(ct.icon, 'sm')} Открыть ящик (1 🗝️)</span></button>
       ${state.keys < 1 ? '<div class="muted" style="color:#fca5a5;margin-top:4px">Нужен Золотой ключ! Их дают за уровень Лорда, боссов и в лавке клана.</div>' : ''}
     `);
   } else {
@@ -1116,7 +1142,7 @@ function levelUp(id, n) {
     if (c.level >= MAX_LEVEL) return toast('Достигнут абсолютный максимум (300 ур.)!', 'cap_' + id);
     if (c.level >= sCap) {
       const nr = CARD_RARITIES[c.rank + 1];
-      return toast(`⬆️ Нужен прорыв до «${nr.name}» для ${nr.maxLvl} ур.!`, 'cap_star_' + id);
+      return toast(`${gIcon('battle/rank_breakthrough.webp', 'sm')} Нужен прорыв до «${nr.name}» для ${nr.maxLvl} ур.!`, 'cap_star_' + id);
     }
     return toast(`🔒 Лимит от уровня Лорда: ${aCap} ур. (Ур. аккаунта × 10)`, 'cap_acc_' + id);
   }
@@ -1128,7 +1154,7 @@ function levelUp(id, n) {
   }
   if (!done) return toast('Не хватает свитков 📜 или золота 🪙', 'no_lvl_res');
   save(true); render();
-  toast(`⬆️ ${UNIT(id).name}: Ур. ${c.level}`, 'card_lvl_' + id, done);
+  toast(`${gIcon('battle/xp_rune.webp', 'sm')} ${UNIT(id).name}: Ур. ${c.level}`, 'card_lvl_' + id, done);
 }
 
 function starUp(id) {
@@ -1359,7 +1385,7 @@ function testResources() {
     }
   });
   save(); render();
-  toast('🎁 Тест-ресурсы: +45k 🪙, +40 🟨, полная ⚡, зелья/бомбы и дубликаты открытых карт!', 'test_res', 1);
+  toast(`${gIcon('resources/supply_box.webp', 'sm')} Тест-ресурсы: +45k 🪙, +40 🟨, полная ⚡, зелья/бомбы и дубликаты открытых карт!`, 'test_res', 1);
 }
 
 function resetAll() {
@@ -1583,7 +1609,7 @@ function renderCitadel() {
     {
       id: 'campaign', icon: gIcon('battle/attack_swords.webp', 'md'), title: 'Поход (1 на 1)',
       sub: `20 глав дуэлей Лорда · Глав пройдено: ${chaptersClearedCount()}/20`,
-      status: cl >= TOTAL_STAGES ? 'Все 20 глав!' : `Этап ${nsi.id}${nsi.boss ? ` ${gIcon('battle/boss_key.webp', 'sm')}` : ''}`,
+      status: cl >= TOTAL_STAGES ? 'Все 20 глав!' : `Этап ${nsi.id}${nsi.boss ? ` ${bossIcon(nsi.foe.el, 'sm')}` : ''}`,
       badge: cl < TOTAL_STAGES && state.energy >= CAMPAIGN_ENERGY_COST ? '10⚡' : '', badgeCls: 'green'
     },
     {
@@ -1652,10 +1678,10 @@ function renderCitadel() {
             </div>
           </div>
           <div class="lord-stats-inline">
-            <span>❤️ ${fmt(lord.maxHp)}</span>
-            <span>⚔️ ${fmt(lord.atk)}</span>
-            <span>🛡️ ${lord.armor}</span>
-            <span>🎯 ${formatCritStat(lord.crit, lord.critDmg)}</span>
+            <span class="inline-token">❤️ ${fmt(lord.maxHp)}</span>
+            <span class="inline-token">⚔️ ${fmt(lord.atk)}</span>
+            <span class="inline-token">🛡️ ${lord.armor}</span>
+            ${renderCritMetrics(lord.crit, lord.critDmg, true)}
           </div>
         </div>
       </div>
@@ -1724,8 +1750,8 @@ function renderTraining() {
       <div class="mult-switch">${multBtns}</div>
     </h2>
     <div class="panel muted">
-      👑 Статы Лорда: <b style="color:#fff">❤️ ${fmt(lord.maxHp)} · ⚔️ ${fmt(lord.atk)} · 🛡️ ${lord.armor} · 🎯 ${formatCritStat(lord.crit, lord.critDmg)}</b><br>
-      Уровни 1–4, 6–9… качаются за 🪙 Золото, каждый 5-й уровень (5, 10, 15…) — за 🟨 Золотые слитки с <b>удвоенным приростом</b>. Шанс крита свыше 100% даёт шанс <b>💥 Сверхкрита</b> (+50% к крит. множителю).
+      👑 Статы Лорда: <b style="color:#fff">❤️ ${fmt(lord.maxHp)} · ⚔️ ${fmt(lord.atk)} · 🛡️ ${lord.armor}</b> · ${renderCritMetrics(lord.crit, lord.critDmg, true)}<br>
+      Уровни 1–4, 6–9… качаются за 🪙 Золото, каждый 5-й уровень (5, 10, 15…) — за 🟨 Золотые слитки с <b>удвоенным приростом</b>. Шанс крита свыше 100% даёт шанс <b class="inline-token">${gIcon('battle/crit_spark.webp', 'sm')} Сверхкрита</b> (+50% к крит. множителю).
     </div>
     <div class="b-grid">${cards}</div>`;
 }
@@ -1786,7 +1812,7 @@ function renderCampaign() {
           <span class="badge b-br" style="color:${ELEMENTS[si.foe.el].color}">T${si.foe.tier || 1}</span>
         </div>
         <div class="info">
-          <b>${done ? '✅ ' : (si.boss ? `${gIcon('battle/boss_key.webp', 'sm')} ` : `${gIcon('battle/enemy_beast.webp', 'sm')} `)}${si.foe.name}</b> ${bossTag}<br>
+          <b>${done ? '✅ ' : (si.boss ? `${bossIcon(si.foe.el, 'sm')} ` : `${gIcon('battle/enemy_beast.webp', 'sm')} `)}${si.foe.name}</b> ${bossTag}<br>
           ❤️ ${fmt(foe.maxHp)} · ⚔️ ${fmt(foe.atk)} · 🛡️ ${foe.armor} · Сила: <b style="color:${col}">${fmt(rec)}</b><br>
           Награда: <span class="inline-token">🪙 ${fmt(r.gold)}</span> · <span class="inline-token">${r.xp} ${gIcon('battle/xp_rune.webp', 'sm')}</span> · <span class="inline-token">🟨 ${si.boss ? (done ? 2 : r.ingots) : 1}</span>
         </div>
@@ -2244,13 +2270,13 @@ function renderCardScreen(id) {
 
   const talents = TALENT_TIERS.map(t => {
     const unlocked = c.level >= t;
-    return `<div class="talent-row"><div class="tl">${unlocked ? '🔓' : '🔒'} Талант ур. ${t}${unlocked ? '' : ` (нужен уровень ${t})`}</div><div class="row">` +
+    return `<div class="talent-row"><div class="tl inline-token">${unlocked ? gIcon('talents/node_key.webp', 'sm') : gIcon('talents/node_locked.webp', 'sm')} Талант ур. ${t}${unlocked ? '' : ` (нужен уровень ${t})`}</div><div class="row">` +
       TALENTS[u.cls][t].map(tl => `<button class="talent ${c.talents[t] === tl.id ? 'sel' : ''}" ${unlocked ? '' : 'disabled'} onclick="pickTalent('${id}',${t},'${tl.id}')"><b>${tl.name}</b><small>${tl.desc}</small></button>`).join('') + '</div></div>';
   }).join('');
 
   const pills = ELEMENT_ORDER.map(e => {
     const E = ELEMENTS[e], has = c.awakened.includes(e);
-    return `<button class="el-pill ${c.element === e ? 'active' : ''} ${has ? '' : 'lock'}" style="border-color:${c.element === e ? E.color : ''}" onclick="awaken('${id}','${e}')">${E.emoji}<br><b style="color:${E.color}">${E.name}</b><br>${has ? (c.element === e ? 'активен' : 'выбрать') : `🔒 ${u.cCost}`}</button>`;
+    return `<button class="el-pill ${c.element === e ? 'active' : ''} ${has ? '' : 'lock'}" style="border-color:${c.element === e ? E.color : ''}" onclick="awaken('${id}','${e}')">${elIcon(e, 'md')}<br><b style="color:${E.color}">${E.name}</b><br>${has ? (c.element === e ? 'активен' : 'выбрать') : `<span class="inline-token">${gIcon('talents/node_locked.webp', 'sm')} ${u.cCost}</span>`}</button>`;
   }).join('');
   const isStarMax = c.stars >= MAX_STARS;
   const dupNeed = isStarMax ? 0 : rar.starCosts[c.stars];
@@ -2261,29 +2287,29 @@ function renderCardScreen(id) {
     <div class="card-screen">
       <div class="screen-head">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <b>🃏 ${u.name} (T${u.tier})</b>
+          <b class="inline-token">${gIcon('battle/warrior_card.webp', 'sm')} ${u.name} (T${u.tier})</b>
           ${rarityBadge(rar.rank, true)}
         </div>
         <button class="btn btn-ghost btn-sm" style="margin:0" onclick="closeCard()">← Назад к Армии</button>
       </div>
       <div class="local-res-bar">${pill('📜', state.scrolls, 'Свитки опыта')}${pill('⛏️', state.ore, 'Руда ламинирования')}${pill('❄️', state.contracts.frost, 'Лёд', '', 'var(--frost)')}${pill('🔥', state.contracts.infernal, 'Пламя', '', 'var(--infernal)')}${pill('☀️', state.contracts.ancient, 'Свет', '', 'var(--ancient)')}${pill('🔮', state.contracts.void, 'Тень', '', 'var(--void)')}</div>
       <div class="card-hero">
-        <div class="u-art rar-${rar.rank}">${img(u.file, c.element, u.cls)}<span class="badge b-tl" style="color:${el.color}">T${u.tier} ${el.emoji}</span></div>
+        <div class="u-art rar-${rar.rank}">${img(u.file, c.element, u.cls)}<span class="badge b-tl inline-token" style="color:${el.color}">T${u.tier} ${elIcon(c.element, 'sm')}</span></div>
         <div style="flex:1;min-width:0">
           <div>${starsHtml(c.stars)} <span class="muted">· ${rar.name} (+${rar.bonusPct}% + ${c.stars * 5}%★) · макс. ${rar.maxLvl} ур.</span></div>
-          <div class="muted" style="margin:4px 0"><span class="inline-token">${gIcon(CLASSES[u.cls].icon, 'sm')} ${CLASSES[u.cls].name}</span> · ${el.emoji} ${el.name}: ${el.passive}</div>
+          <div class="muted" style="margin:4px 0"><span class="inline-token">${gIcon(CLASSES[u.cls].icon, 'sm')} ${CLASSES[u.cls].name}</span> · <span class="inline-token">${elIcon(c.element, 'sm')} ${el.name}</span>: ${el.passive}</div>
           <div class="stat-grid">
-            <span>❤️ HP: <b>${fmt(f.maxHp)}</b></span>
+            <span class="inline-token">❤️ HP: <b>${fmt(f.maxHp)}</b></span>
             <span class="inline-token">⚔️ Атака: <b>${fmt(f.atk)}</b></span>
             <span class="inline-token">🛡️ Броня: <b>${f.armor}</b></span>
-            <span class="inline-token">🎯 Крит: <b>${formatCritStat(f.crit, f.critDmg)}</b></span>
+            ${renderCritMetrics(f.crit, f.critDmg)}
             <span class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Сила: <b>${fmt(power(f))}</b></span>
             <span>${fx.doubleShot ? `<span class="inline-token">${gIcon('battle/double_strike.webp', 'sm')} Двойной: <b>${Math.round(fx.doubleShot * 100)}%</b></span>` : ''}</span>
           </div>
         </div>
       </div>
 
-      <div class="sys"><h4><span>⬆️ Уровень ${c.level} / ${sCap}</span><span class="muted">Потолок ${rar.short}: ${sCap} ур. · Лорда: ${aCap} ур.</span></h4>
+      <div class="sys"><h4><span class="inline-token">${gIcon('battle/xp_rune.webp', 'sm')} Уровень ${c.level} / ${sCap}</span><span class="muted">Потолок ${rar.short}: ${sCap} ур. · Лорда: ${aCap} ур.</span></h4>
         ${c.level >= MAX_LEVEL
           ? `<div class="muted">Достигнут мифический предел (300 уровень)!</div><button class="btn btn-ghost" style="margin-top:6px" disabled>МАКС. УРОВЕНЬ (300)</button>`
           : (c.level >= sCap && nextRar
@@ -2310,7 +2336,7 @@ function renderCardScreen(id) {
                  Цена: <b class="inline-token" style="color:${state.ingots >= rar.breakIngots ? '#fde047' : '#fca5a5'}">${rar.breakIngots} 🟨</b> + <b class="inline-token" style="color:${state.gold >= rar.breakGold ? '#86efac' : '#fca5a5'}">${fmt(rar.breakGold)} 🪙</b></div>
                  <button class="btn btn-gold" style="margin-top:6px" ${canBreak ? '' : 'disabled'} onclick="starUp('${id}')"><span class="inline-token">${gIcon('battle/rank_breakthrough.webp', 'sm')} Прорыв ранга (<span class="inline-token">${rar.breakIngots} 🟨</span> + <span class="inline-token">${fmt(rar.breakGold)} 🪙</span>)</span></button>`
               : `<div class="muted" style="color:#fda4af"><span class="inline-token">${rarityDot(6)} Достигнута высшая <b>Мифическая 5★</b></span> (+200% ранга + 25% звёзд, потолок 300 ур.)!</div>
-                 <button class="btn btn-ghost" style="margin-top:6px" disabled><span class="inline-token">${rarityDot(6)} МИФИЧЕСКИЙ 5★ (МАКСИМУМ)</span></button>`)}
+                 <button class="btn btn-ghost" style="margin-top:6px" disabled><span class="inline-token">${rarityDot(6)} МИФИЧЕСКАЯ 5★ (МАКСИМУМ)</span></button>`)}
       </div>
 
       <div class="sys"><h4><span class="inline-token">${gIcon('battle/laminate_card.webp', 'sm')} Ламинирование +${c.polish} / ${MAX_POLISH}</span></h4>
@@ -2318,11 +2344,11 @@ function renderCardScreen(id) {
         <button class="btn btn-sm btn-gold" style="margin-top:6px" ${c.polish >= MAX_POLISH || state.ore < polishCost(c.polish) ? 'disabled' : ''} onclick="polishUp('${id}')">${c.polish >= MAX_POLISH ? 'Максимум' : `Ламинировать <span class="inline-token">(${polishCost(c.polish)} ⛏️)</span>`}</button>
       </div>
 
-      <div class="sys"><h4><span>🌟 Таланты</span><span class="muted">выбор 1 из 2</span></h4>${talents}</div>
+      <div class="sys"><h4><span class="inline-token">${gIcon('talents/talent_point.webp', 'sm')} Таланты</span><span class="muted">выбор 1 из 2</span></h4>${talents}</div>
 
-      <div class="sys"><h4><span>✨ Пробуждение стихии</span><span class="muted">цена: ${u.cCost} печат.</span></h4><div class="el-pills">${pills}</div></div>
+      <div class="sys"><h4><span class="inline-token">${gIcon('resources/ancient_rune.webp', 'sm')} Пробуждение стихии</span><span class="muted">цена: ${u.cCost} печат.</span></h4><div class="el-pills">${pills}</div></div>
 
-      <button class="btn ${state.squad.includes(id) ? 'btn-ghost' : ''}" style="margin-top:4px" onclick="toggleSquad('${id}')">${state.squad.includes(id) ? '➖ Убрать из отряда' : '➕ В отряд'}</button>
+      <button class="btn ${state.squad.includes(id) ? 'btn-ghost' : ''}" style="margin-top:4px" onclick="toggleSquad('${id}')">${state.squad.includes(id) ? 'Убрать из отряда' : '+ В отряд'}</button>
     </div>`;
 }
 
@@ -2373,7 +2399,7 @@ function renderArmy() {
     return `<div class="u-card rar-${rar.rank} ${state.squad.includes(u.id) ? 'insquad' : ''}" onclick="openCard('${u.id}')">
       <div class="u-art">${img(u.file, c.element, u.cls)}<span class="badge b-tl" style="color:${el.color}">T${u.tier} ${el.emoji}</span><span class="badge b-tr">Ур.${c.level}</span>
       <span class="badge b-bl rar-b-${rar.rank}">${rarityDot(rar.rank)} ${rar.short}</span>${c.dupes ? `<span class="badge b-br">+${c.dupes} дубл.</span>` : ''}</div>
-      <div class="u-body"><div class="u-name">${u.name}${state.squad.includes(u.id) ? ' <span style="color:#4ade80;font-size:.7rem">✓</span>' : ''}</div>${starsHtml(c.stars)}<div class="u-stats"><span class="inline-token">❤️ ${fmt(fi.maxHp)}</span> · <span class="inline-token">⚔️ ${fmt(fi.atk)}</span>${c.polish ? ` · +${c.polish}` : ''}</div></div></div>`;
+      <div class="u-body"><div class="u-name">${u.name}${state.squad.includes(u.id) ? ' <span style="color:#4ade80;font-size:.7rem">✓</span>' : ''}</div>${starsHtml(c.stars)}<div class="u-stats-grid"><span class="inline-token">❤️ ${fmt(fi.maxHp)}</span><span class="inline-token">⚔️ ${fmt(fi.atk)}</span><span class="inline-token">🛡️ ${fi.armor}</span><span class="inline-token">🎯 ${Math.round(fi.crit * 100)}%</span></div></div></div>`;
   }).join('');
 
   return `<h2 class="sec">🃏 Моя Армия <span class="muted">Сила: ${fmt(squadPower())}</span></h2>
@@ -2776,7 +2802,7 @@ function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin) {
     return `<div class="fighter ${dead ? 'dead' : ''}" style="border-color:${f.color}88">
       <div class="mini ${lordCls}" style="${ally ? '' : 'border-color:' + f.color}">${img(f.file, f.element, f.cls)}</div>
       <div class="f-info">
-        <div class="f-name" style="color:${f.color}" title="${f.name}">${f.isBoss ? `${gIcon('battle/boss_key.webp', 'sm')} ` : ''}${f.name}</div>
+        <div class="f-name" style="color:${f.color}" title="${f.name}">${f.isBoss ? `${bossIcon(f.element, 'sm')} ` : ''}${f.name}</div>
         <div class="duel-hp-bar ${ally ? '' : 'enemy'}">
           <i style="width:${pct}%"></i>
           <span>❤️ ${fmt(hp)} / ${fmt(f.maxHp)}</span>

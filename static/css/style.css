@@ -80,7 +80,7 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .lord-banner { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
 .lord-ava { width: 44px; height: 44px; border-radius: 10px; overflow: hidden; border: 2px solid var(--gold); flex-shrink: 0; background: #07090d; }
 .lord-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.lord-stats-inline { font-size: .68rem; color: #cbd5e1; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; margin-top: 2px; white-space: nowrap; overflow: hidden; }
+.lord-stats-inline { font-size: .68rem; color: #cbd5e1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 3px; }
 .lord-stats-inline > span { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .lord-stats-inline .game-icon.sm { width: 16px; height: 16px; }
 .squad-meta { font-size: .7rem; line-height: 1.35; }
@@ -145,6 +145,7 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .u-body { padding: 8px; }
 .u-name { font-weight: 700; font-size: .8rem; margin-bottom: 2px; }
 .u-stats { font-size: .69rem; color: #cbd5e1; margin-bottom: 5px; }
+.u-stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 6px; font-size: .67rem; color: #cbd5e1; margin-top: 4px; }
 .stars { color: var(--gold); letter-spacing: 1px; font-size: .76rem; }
 .stars .off { color: #3b4357; }
 
@@ -163,7 +164,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .card-hero { display: flex; gap: 12px; margin-bottom: 10px; }
 .card-hero .u-art { width: 122px; border-radius: 12px; flex-shrink: 0; border: 2px solid var(--ec, var(--border)); }
 @media (max-width: 420px) { .card-hero .u-art { width: 98px; } }
-.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: .75rem; margin-top: 6px; }
+.stat-grid { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: .73rem; margin-top: 6px; }
+.stat-grid .inline-token { max-width: 100%; }
 .sys { background: #0d1017; border: 1px solid var(--border); border-radius: 11px; padding: 9px 10px; margin-bottom: 8px; }
 .sys h4 { font-size: .83rem; margin-bottom: 5px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
 .talent-row { margin-bottom: 7px; }
