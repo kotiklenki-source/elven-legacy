@@ -37,10 +37,13 @@ let lordEquip = { items: [], totals: { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
 let equipBusy = false;
 let patrolData = null;
 let minesData = null;
+let lordTalents = { ranks: {}, total_points: 0, spent: 0, available: 0, reset_count: 0, reset_cost_gems: 0, next_point_lvl: 5, bonuses: {} };
+let talentBusy = false;
 const ui = {
   tab: 'citadel',
   heroSub: 'equip',
   citySub: null,
+  trainSub: 'stats',
   forgeTab: 'enhance',
   shopTierIdx: null,
   equipSlot: null,
@@ -123,6 +126,7 @@ function normalizeSaveObj(p) {
     s.ad_ticket_day = p.ad_ticket_day || '';
     s.potions = Object.assign(defaultState().potions, p.potions);
     s.training = Object.assign(defaultState().training, p.training);
+    s.lord_talents = Object.assign({}, p.lord_talents || {});
     s.profile = Object.assign(defaultState().profile, p.profile);
     s.stats = Object.assign(defaultState().stats, p.stats);
     s.training.crit = clamp(s.training.crit || 0, 0, MAX_CRIT_TRAINING);
@@ -222,7 +226,7 @@ function save(immediate, force) {
   }
 }
 
-/* ============ ЭНЕРГИЯ (безлимитная Выносливость +2 за Ур. Лорда, плавное ускорение регенерации) ============ */
+/* ============ ЭНЕРГИЯ (полный бак ровно за 2 часа = 7200с, без среза оверкапа) ============ */
 function maxEnergyAt(accLvl, stamLvl) {
   return BASE_ENERGY + Math.max(0, (accLvl || 1) - 1) * ENERGY_PER_ACC_LVL + (effLevels(stamLvl || 0) * 3);
 }
@@ -230,18 +234,17 @@ function getMaxEnergy() {
   return maxEnergyAt(state.player.level, (state.training && state.training.stamina) || 0);
 }
 function getEnergyRegenSec() {
-  const st = (state.training && state.training.stamina) || 0;
-  return Math.max(5, +(ENERGY_REGEN_SEC / (1 + st * 0.025)).toFixed(1));
+  return ENERGY_FULL_REGEN_SEC / Math.max(1, getMaxEnergy());
 }
 function syncEnergy() {
   if (!state) return 0;
   const now = serverNow(), maxEn = getMaxEnergy();
   if (state.energy >= maxEn) {
-    state.energy = maxEn;
     state.energyTs = now;
     return 0;
   }
-  const stepMs = Math.round(getEnergyRegenSec() * 1000);
+  const secPerEn = getEnergyRegenSec();
+  const stepMs = secPerEn * 1000;
   const elapsed = Math.max(0, now - (state.energyTs || now));
   if (elapsed >= stepMs) {
     const gain = Math.floor(elapsed / stepMs);
@@ -249,7 +252,19 @@ function syncEnergy() {
     state.energyTs = state.energy >= maxEn ? now : state.energyTs + gain * stepMs;
     save();
   }
-  return state.energy >= maxEn ? 0 : Math.max(1, Math.ceil((stepMs - (now - state.energyTs)) / 1000));
+  if (state.energy >= maxEn) return 0;
+  const missing = maxEn - state.energy;
+  const remCurMs = Math.max(0, stepMs - (now - state.energyTs));
+  return Math.max(1, Math.ceil((remCurMs + (missing - 1) * stepMs) / 1000));
+}
+function fmtEnergyFullTimer(sec) {
+  if (!sec || sec <= 0) return 'макс.';
+  if (sec >= 3600) {
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 function utcTodayStr() {
@@ -375,12 +390,25 @@ function singleStepTrainingCost(st, targetLvl) {
   return { gold: st.baseGold + targetLvl * st.stepGold, ingots: 0, milestone: false };
 }
 
+function trainingCapFor(key, lordLvl = (state && state.player && state.player.level) || 1) {
+  const lvl = Math.max(1, lordLvl);
+  if (key === 'crit') return Math.min(MAX_CRIT_TRAINING, lvl * 3);
+  if (key === 'hp' || key === 'atk' || key === 'armor') return lvl * 20;
+  return Infinity;
+}
+
 function calcTrainingPlan(key, mult) {
   const st = TRAINING_STATS.find(x => x.key === key);
   const cur = state.training[key] || 0;
-  const maxSteps = st.cap === Infinity ? mult : Math.max(0, Math.min(mult, st.cap - cur));
+  const globalCap = st.cap || Infinity;
+  const lordCap = trainingCapFor(key);
+  const effectiveCap = Math.min(globalCap, lordCap);
+  const maxed = cur >= globalCap;
+  const capLocked = !maxed && cur >= lordCap;
+  const reqLordLvl = key === 'crit' ? Math.ceil((cur + 1) / 3) : (effectiveCap === Infinity ? 1 : Math.ceil((cur + 1) / 20));
+  const maxSteps = effectiveCap === Infinity ? mult : Math.max(0, Math.min(mult, effectiveCap - cur));
   if (maxSteps <= 0) {
-    return { cur, steps: 0, target: cur, gold: 0, ingots: 0, milestones: 0, maxed: true };
+    return { cur, steps: 0, target: cur, gold: 0, ingots: 0, milestones: 0, maxed, capLocked, lordCap, reqLordLvl };
   }
   let gold = 0, ingots = 0, milestones = 0;
   for (let i = 1; i <= maxSteps; i++) {
@@ -389,7 +417,7 @@ function calcTrainingPlan(key, mult) {
     ingots += step.ingots;
     if (step.milestone) milestones++;
   }
-  return { cur, steps: maxSteps, target: cur + maxSteps, gold, ingots, milestones, maxed: false };
+  return { cur, steps: maxSteps, target: cur + maxSteps, gold, ingots, milestones, maxed: false, capLocked: false, lordCap, reqLordLvl };
 }
 
 function leagueOf(t) {
@@ -399,7 +427,7 @@ function leagueOf(t) {
 }
 
 function emptyFx() {
-  return { critDmg: 0, doubleShot: 0, armorPen: 0, atkPct: 0, hpPct: 0, thorns: 0, dmgReduce: 0, healAura: 0, critChance: 0, lifesteal: 0, regen: 0, allyHeal: 0 };
+  return { critDmg: 0, doubleShot: 0, armorPen: 0, atkPct: 0, hpPct: 0, thorns: 0, dmgReduce: 0, healAura: 0, critChance: 0, lifesteal: 0, regen: 0, allyHeal: 0, resilience: 0 };
 }
 function addFx(fx, o) { for (const k in o) fx[k] = (fx[k] || 0) + o[k]; }
 function cardFx(unit, card) {
@@ -414,7 +442,7 @@ function cardFx(unit, card) {
   return fx;
 }
 
-/* Внимание: crit НЕ режется на 90%! Всё сверх 100% (1.0) превращается в шанс 💥 Сверхкрита (+50% к крит. множителю) */
+/* Внимание: crit НЕ режется на 90%! Всё сверх 100% (1.0) превращается в шанс Сверхкрита (+50% к крит. множителю) */
 function makeFighter(unit, element, hp, atk, armor, crit, fx, uid) {
   const el = ELEMENTS[element];
   const maxHp = Math.round(hp * (1 + fx.hpPct));
@@ -423,9 +451,29 @@ function makeFighter(unit, element, hp, atk, armor, crit, fx, uid) {
     element, color: el.color, strongVs: el.strongVs,
     maxHp, hp: maxHp, atk: Math.round(atk * (1 + fx.atkPct)), armor: Math.round(armor),
     crit: Math.max(0, crit + fx.critChance), critDmg: 1.5 + fx.critDmg,
+    resilience: Math.max(0, fx.resilience || 0),
     doubleShot: fx.doubleShot, armorPen: fx.armorPen, thorns: fx.thorns,
     dmgReduce: Math.min(0.75, fx.dmgReduce), healAura: fx.healAura,
     lifesteal: fx.lifesteal, regen: fx.regen, allyHeal: fx.allyHeal
+  };
+}
+
+function lordTalentBonuses() {
+  const r = (lordTalents && lordTalents.ranks && Object.keys(lordTalents.ranks).length)
+    ? lordTalents.ranks
+    : ((state && state.lord_talents) || {});
+  const rk = k => clamp(Number(r[k]) || 0, 0, 5);
+  return {
+    resilience_lord: rk('resilience') * 0.04,
+    resilience_army: rk('resilience') * 0.02,
+    armor_lord:      rk('armor') * 12,
+    armor_army:      rk('armor') * 5,
+    armor_pen_lord:  rk('armor_pen') * 0.05,
+    armor_pen_army:  rk('armor_pen') * 0.03,
+    crit_dmg_lord:   rk('crit_dmg') * 0.12,
+    crit_dmg_army:   rk('crit_dmg') * 0.08,
+    army_hp_pct:     rk('army_boost') * 0.06,
+    army_atk_pct:    rk('army_boost') * 0.06
   };
 }
 
@@ -452,29 +500,35 @@ function lordEquipTotals() {
   return (lordEquip && lordEquip.totals) || { hp: 0, atk: 0, armor: 0, crit_pct: 0 };
 }
 function buildLord() {
-  const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals();
+  const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals(), tb = lordTalentBonuses();
   const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0);
   const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0);
-  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0);
-  const crit = 0.08 + tr.crit * 0.005 + (eq.crit_pct || 0) / 100;
+  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + tb.armor_lord;
+  const crit = 0.08 + tr.crit * 0.002 + (eq.crit_pct || 0) / 100;
   const fx = emptyFx();
   fx.regen = 0.03;
-  fx.critDmg = effLevels(tr.crit) * 0.02;
+  fx.critDmg = effLevels(tr.crit) * 0.01 + tb.crit_dmg_lord;
+  fx.armorPen = tb.armor_pen_lord;
+  fx.resilience = tb.resilience_lord + (av.el === 'frost' ? 0.12 : 0);
   const pseudoUnit = { id: 'lord', name: '👑 ' + lordDisplayName(), file: av.file, cls: av.cls, tier: 7 };
   return makeFighter(pseudoUnit, av.el, hp, atk, armor, crit, fx, 'lord');
 }
 
 function buildAlly(unitId, slotIdx) {
-  const unit = UNIT(unitId), c = state.cards[unitId], tr = state.training, rar = cardRarity(c);
+  const unit = UNIT(unitId), c = state.cards[unitId], tr = state.training, rar = cardRarity(c), tb = lordTalentBonuses();
   const base = (1 + 0.08 * (c.level - 1)) * rar.mult * (1 + 0.05 * (c.stars || 0)) * ELEMENTS[c.element].mult;
   const fx = cardFx(unit, c);
-  fx.critDmg += effLevels(tr.crit) * 0.02;
+  fx.critDmg += effLevels(tr.crit) * 0.015 + tb.crit_dmg_army;
+  fx.armorPen += tb.armor_pen_army;
+  fx.hpPct += tb.army_hp_pct;
+  fx.atkPct += tb.army_atk_pct;
+  fx.resilience += tb.resilience_army;
   const f = makeFighter(
     unit, c.element,
     unit.hp * base + effLevels(tr.hp) * 20,
     unit.atk * base * (1 + 0.03 * c.polish) + effLevels(tr.atk) * 4,
-    unit.armor + 2 * c.polish + effLevels(tr.armor) * 2,
-    0.05 + 0.01 * c.polish + tr.crit * 0.005,
+    unit.armor + 2 * c.polish + effLevels(tr.armor) * 2 + tb.armor_army,
+    0.05 + 0.01 * c.polish + tr.crit * 0.0035,
     fx, unitId
   );
   f.rarityRank = rar.rank;
@@ -551,11 +605,12 @@ function strike(f, t, B, second) {
   if (f.strongVs && f.strongVs === t.element && !(f.side === 'e' && B.opts.enemyNoCounter)) {
     d *= 1.5; tags += ' 🔺стихия';
   }
-  /* Защита от перелива крита (>100% -> шанс 💥 Сверхкрита: +50% к множителю крит. урона) */
+  /* Эффективный шанс крита с учётом Стойкости (антикрит) цели */
+  const effCrit = Math.max(0, (f.crit || 0) - (t.resilience || 0));
   let isCrit = false, critTag = '';
-  if (f.crit >= 1 || Math.random() < f.crit) {
+  if (effCrit >= 1 || Math.random() < effCrit) {
     isCrit = true;
-    const superChance = Math.max(0, f.crit - 1);
+    const superChance = Math.max(0, effCrit - 1);
     if (superChance > 0 && (superChance >= 1 || Math.random() < superChance)) {
       d *= (f.critDmg + 0.5);
       critTag = ` <span class="inline-token" style="color:#fb7185"><b>${gIcon('battle/crit_spark.webp', 'sm')} Сверхкрит!</b></span>`;
@@ -635,7 +690,7 @@ function addAccountXp(n) {
     state.keys += 1;
     state.rift_stones = (state.rift_stones || 0) + 1;
     state.ingots += 2;
-    state.energy = getMaxEnergy();
+    state.energy = Math.max(state.energy, getMaxEnergy());
     state.energyTs = serverNow();
   }
   if (ups) {
@@ -677,11 +732,11 @@ function rollConsumableDrops(chanceMul) {
 
 /* ============ ПОХОД (ДУЭЛЬ ЛОРДА 1 НА 1) ============ */
 const FOE_EL_TRAITS = {
-  common:   { short: 'Реген +6%',      hpMul: 1.08, atkMul: 1.0,  armMul: 1.0,  critAdd: 0,    critDmg: 1.5,  regen: 0.06, dmgReduce: 0,    allyHeal: 0,    lifesteal: 0,    armorPen: 0 },
-  frost:    { short: 'Щит −22% ур.',   hpMul: 1.0,  atkMul: 1.0,  armMul: 1.20, critAdd: 0,    critDmg: 1.5,  regen: 0,    dmgReduce: 0.22, allyHeal: 0,    lifesteal: 0,    armorPen: 0 },
-  infernal: { short: 'Крит ×1.85',     hpMul: 0.92, atkMul: 1.10, armMul: 0.95, critAdd: 0.14, critDmg: 1.85, regen: 0,    dmgReduce: 0,    allyHeal: 0,    lifesteal: 0,    armorPen: 0 },
-  ancient:  { short: 'Отхил +18%',    hpMul: 1.02, atkMul: 1.0,  armMul: 1.10, critAdd: 0,    critDmg: 1.5,  regen: 0,    dmgReduce: 0,    allyHeal: 0.18, lifesteal: 0,    armorPen: 0 },
-  void:     { short: 'Вампир 25%',     hpMul: 0.96, atkMul: 1.05, armMul: 1.0,  critAdd: 0.05, critDmg: 1.55, regen: 0,    dmgReduce: 0,    allyHeal: 0,    lifesteal: 0.25, armorPen: 0.25 }
+  common:   { short: 'Реген +6%',      hpMul: 1.08, atkMul: 1.0,  armMul: 1.0,  critAdd: 0,    critDmg: 1.5,  regen: 0.06, dmgReduce: 0,    allyHeal: 0,    lifesteal: 0,    armorPen: 0,    resilience: 0 },
+  frost:    { short: 'Щит −22% ур.',   hpMul: 1.0,  atkMul: 1.0,  armMul: 1.20, critAdd: 0,    critDmg: 1.5,  regen: 0,    dmgReduce: 0.22, allyHeal: 0,    lifesteal: 0,    armorPen: 0,    resilience: 0.12 },
+  infernal: { short: 'Крит ×1.85',     hpMul: 0.92, atkMul: 1.10, armMul: 0.95, critAdd: 0.14, critDmg: 1.85, regen: 0,    dmgReduce: 0,    allyHeal: 0,    lifesteal: 0,    armorPen: 0,    resilience: 0 },
+  ancient:  { short: 'Отхил +18%',    hpMul: 1.02, atkMul: 1.0,  armMul: 1.10, critAdd: 0,    critDmg: 1.5,  regen: 0,    dmgReduce: 0,    allyHeal: 0.18, lifesteal: 0,    armorPen: 0,    resilience: 0 },
+  void:     { short: 'Вампир 25%',     hpMul: 0.96, atkMul: 1.05, armMul: 1.0,  critAdd: 0.05, critDmg: 1.55, regen: 0,    dmgReduce: 0,    allyHeal: 0,    lifesteal: 0.25, armorPen: 0.25, resilience: 0 }
 };
 
 function stageInfo(g) {
@@ -696,6 +751,7 @@ function buildCampaignFoe(g) {
   const maxHp = Math.round(foe.hp * tr.hpMul);
   const atk = Math.round(foe.atk * tr.atkMul);
   const armor = Math.round(foe.armor * tr.armMul);
+  const baseRes = tr.resilience + (si.boss ? 0.15 + Math.min(0.20, si.ch * 0.01) : (si.elite ? 0.08 + Math.min(0.12, si.ch * 0.006) : 0));
   return {
     uid: 'foe_' + g, unitId: foe.file, name: foe.name, isBoss: !!si.boss, isElite: !!si.elite,
     traitShort: tr.short,
@@ -703,6 +759,7 @@ function buildCampaignFoe(g) {
     element: foe.el, color: el.color, strongVs: null,
     maxHp, hp: maxHp, atk, armor,
     crit: (si.boss ? 0.12 : (si.elite ? 0.08 : 0.06)) + tr.critAdd, critDmg: tr.critDmg,
+    resilience: baseRes,
     doubleShot: 0, armorPen: tr.armorPen, thorns: 0, dmgReduce: tr.dmgReduce, healAura: 0,
     lifesteal: tr.lifesteal, regen: tr.regen, allyHeal: tr.allyHeal
   };
@@ -1132,6 +1189,7 @@ function buildRouteHash() {
   if (ui.tab === 'city') {
     if (!ui.citySub) return '#city';
     if (ui.citySub === 'army' && ui.cardId) return `#city/army/${ui.cardId}`;
+    if (ui.citySub === 'training' && ui.trainSub === 'talents') return '#city/training/talents';
     return `#city/${ui.citySub}`;
   }
   return `#${ui.tab || 'citadel'}`;
@@ -1142,6 +1200,7 @@ function saveRouteState() {
       tab: ui.tab,
       heroSub: ui.heroSub,
       citySub: ui.citySub,
+      trainSub: ui.trainSub,
       cardId: ui.cardId,
       forgeTab: ui.forgeTab,
       shopTierIdx: ui.shopTierIdx
@@ -1168,6 +1227,7 @@ function applyRouteParts(tab, sub, extra) {
     const validCitySubs = ['army', 'training', 'forge', 'shop', 'buildings', 'alchemy'];
     ui.citySub = validCitySubs.includes(sub) ? sub : null;
     ui.cardId = (ui.citySub === 'army' && extra) ? extra : null;
+    if (ui.citySub === 'training' && (extra === 'talents' || extra === 'stats')) ui.trainSub = extra;
   } else {
     ui.citySub = null;
     ui.cardId = null;
@@ -1180,6 +1240,7 @@ function restoreRouteState() {
     if (raw) {
       const p = JSON.parse(raw);
       if (p && applyRouteParts(p.tab, p.tab === 'hero' ? p.heroSub : p.citySub, p.cardId)) {
+        if (p.trainSub === 'talents' || p.trainSub === 'stats') ui.trainSub = p.trainSub;
         if (p.forgeTab === 'enhance' || p.forgeTab === 'polish') ui.forgeTab = p.forgeTab;
         if (typeof p.shopTierIdx === 'number' || p.shopTierIdx === null) ui.shopTierIdx = p.shopTierIdx;
       }
@@ -1202,10 +1263,17 @@ function setTrainMult(m) {
   render();
 }
 
+function setTrainSub(sub) {
+  ui.trainSub = sub === 'talents' ? 'talents' : 'stats';
+  render();
+}
 function upgradeTraining(key) {
   syncEnergy();
   const plan = calcTrainingPlan(key, ui.trainMult);
-  if (plan.maxed) return;
+  if (plan.maxed || plan.capLocked) {
+    if (plan.capLocked) toast(`🔒 Нужен уровень Лорда ${plan.reqLordLvl}!`, 'cap_train_' + key);
+    return;
+  }
   if (state.gold < plan.gold || state.ingots < plan.ingots) {
     return toast('Не хватает Золота 🪙 или Золотых слитков 🟨!', 'no_res_train');
   }
@@ -1215,12 +1283,71 @@ function upgradeTraining(key) {
   state.training[key] = plan.target;
   if (key === 'stamina') {
     const gainEn = getMaxEnergy() - prevMaxEn;
-    state.energy = Math.min(getMaxEnergy(), state.energy + gainEn);
+    if (gainEn > 0) state.energy = state.energy + gainEn;
   }
   save(true);
   render();
   const st = TRAINING_STATS.find(x => x.key === key);
   toast(`${st.icon} ${st.name}: Ур. ${plan.target}${plan.milestones ? ' (×2 рубеж!)' : ''}`, 'train_' + key, plan.steps);
+}
+
+async function fetchLordTalents() {
+  if (!authToken) return;
+  try {
+    const res = await fetch('/api/talents', { headers: { 'Authorization': 'Bearer ' + authToken } });
+    if (res.ok) {
+      lordTalents = await res.json();
+      if (state) state.lord_talents = Object.assign({}, lordTalents.ranks || {});
+      render();
+    }
+  } catch (e) { }
+}
+async function allocateLordTalent(nodeKey) {
+  if (!authToken || talentBusy) return;
+  talentBusy = true;
+  render();
+  try {
+    const res = await fetch('/api/talents/allocate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ node_key: nodeKey })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast(data.detail || 'Не удалось вложить очко таланта', 'tal_err');
+    } else {
+      lordTalents = data.talents;
+      state.lord_talents = Object.assign({}, lordTalents.ranks || {});
+      if (typeof data._rev === 'number') state._rev = data._rev;
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+      const nd = LORD_TALENT_NODES.find(x => x.key === nodeKey);
+      toast(`${gIcon(nd ? nd.icon : 'talents/talent_point.webp', 'sm')} ${nd ? nd.name : nodeKey}: ранг ${lordTalents.ranks[nodeKey]}/${nd ? nd.maxRank : 5}`, 'tal_up_' + nodeKey, 1);
+    }
+  } catch (e) { toast('Ошибка связи с сервером', 'tal_net'); }
+  finally { talentBusy = false; render(); }
+}
+async function resetLordTalents() {
+  if (!authToken || talentBusy) return;
+  talentBusy = true;
+  render();
+  try {
+    const res = await fetch('/api/talents/reset', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + authToken }
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast(data.detail || 'Не удалось сбросить таланты', 'tal_err');
+    } else {
+      lordTalents = data.talents;
+      state.lord_talents = {};
+      if (typeof data.gems === 'number') state.gems = data.gems;
+      if (typeof data._rev === 'number') state._rev = data._rev;
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+      toast(`${gIcon('talents/reset_potion.webp', 'sm')} Таланты Лорда сброшены!`, 'tal_reset', 1);
+    }
+  } catch (e) { toast('Ошибка связи с сервером', 'tal_net'); }
+  finally { talentBusy = false; render(); }
 }
 
 function upgradeBuilding(key) {
@@ -1604,9 +1731,9 @@ function activeBottomTab() {
   return ui.tab;
 }
 function renderHUD() {
-  const nextSec = syncEnergy(), maxEn = getMaxEnergy();
+  const fullSec = syncEnergy(), maxEn = getMaxEnergy();
   const p = state.player, need = accountXpNeed(p.level);
-  const enSub = state.energy >= maxEn ? 'макс.' : `+1/${nextSec}с`;
+  const enSub = fmtEnergyFullTimer(fullSec);
   $('hud').innerHTML = rich(`
     <div class="hud-currency-row">
       <div class="res-grid">
@@ -1658,7 +1785,7 @@ function squadStrip() {
 function canUpgradeAnyTraining() {
   return TRAINING_STATS.some(st => {
     const pl = calcTrainingPlan(st.key, 1);
-    return !pl.maxed && state.gold >= pl.gold && state.ingots >= pl.ingots;
+    return !pl.maxed && !pl.capLocked && state.gold >= pl.gold && state.ingots >= pl.ingots;
   });
 }
 function canUpgradeAnyBuilding() {
@@ -1798,6 +1925,7 @@ function renderCitadel() {
             <span class="inline-token">❤️ ${fmt(lord.maxHp)}</span>
             <span class="inline-token">⚔️ ${fmt(lord.atk)}</span>
             <span class="inline-token">🛡️ ${lord.armor}</span>
+            <span class="inline-token" title="Стойкость (антикрит)">${gIcon('battle/shield_defense.webp', 'sm')} Стойк.: <b>${Math.round(lord.resilience * 100)}%</b></span>
             ${renderCritMetrics(lord.crit, lord.critDmg, true)}
           </div>
         </div>
@@ -1808,8 +1936,73 @@ function renderCitadel() {
     <div class="menu-list">${listHtml}</div>`;
 }
 
+function renderLordTalentsTab() {
+  const t = lordTalents || { ranks: {}, total_points: Math.floor(state.player.level / 5), spent: 0, available: Math.floor(state.player.level / 5), reset_cost_gems: 0, next_point_lvl: (Math.floor(state.player.level / 5) + 1) * 5 };
+  const totalPts = Math.floor(state.player.level / 5);
+  const ranks = t.ranks || state.lord_talents || {};
+  const spent = LORD_TALENT_NODES.reduce((sum, n) => sum + (Number(ranks[n.key]) || 0), 0);
+  const avail = Math.max(0, totalPts - spent);
+  const resetCost = typeof t.reset_cost_gems === 'number' ? t.reset_cost_gems : 0;
+  const canReset = spent > 0 && !talentBusy && (resetCost === 0 || state.gems >= resetCost);
+
+  const nodesHtml = LORD_TALENT_NODES.map(n => {
+    const r = Number(ranks[n.key]) || 0;
+    const isMax = r >= n.maxRank;
+    const canUp = !isMax && avail >= 1 && !talentBusy;
+    return `
+      <div class="lord-talent-card ${isMax ? 'maxed' : ''}">
+        <div class="lord-talent-ico">${gIcon(n.icon, 'md')}</div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <b style="font-size:.82rem">${n.name}</b>
+            <span class="b-lvl ${isMax ? 'max' : ''}">${r} / ${n.maxRank}</span>
+          </div>
+          <div class="muted" style="font-size:.69rem;margin-top:2px">${n.desc}</div>
+        </div>
+        <button type="button" class="btn btn-sm ${isMax ? 'btn-ghost' : ''}" style="flex-shrink:0;margin:0;min-width:54px" ${canUp ? '' : 'disabled'} onclick="allocateLordTalent('${n.key}')">
+          ${isMax ? 'МАКС' : '+1'}
+        </button>
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="panel">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <div>
+          <b class="inline-token" style="font-size:.85rem">${gIcon('talents/talent_point.webp', 'sm')} Очки талантов: <span style="color:#4ade80">${avail}</span> / ${totalPts}</b>
+          <div class="muted">1 очко каждые 5 уровней Лорда · следующее на ${(totalPts + 1) * 5} ур.</div>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" style="margin:0" ${canReset ? '' : 'disabled'} onclick="resetLordTalents()">
+          <span class="inline-token">${gIcon('talents/reset_potion.webp', 'sm')} Сбросить (${resetCost === 0 ? 'Бесплатно' : `${resetCost} 💎`})</span>
+        </button>
+      </div>
+      <div class="muted">Таланты сразу усиливают характеристики Лорда и Отряда в 1v1, Охоте, Арене и Разломах.</div>
+    </div>
+    ${nodesHtml}`;
+}
+
 function renderTraining() {
   const tr = state.training, lord = buildLord();
+  const curSub = ui.trainSub === 'talents' ? 'talents' : 'stats';
+  const totalPts = Math.floor(state.player.level / 5);
+  const ranks = (lordTalents && lordTalents.ranks) || state.lord_talents || {};
+  const spent = LORD_TALENT_NODES.reduce((sum, n) => sum + (Number(ranks[n.key]) || 0), 0);
+  const availPts = Math.max(0, totalPts - spent);
+
+  const headHtml = `
+    <div class="screen-head">
+      <b class="inline-token">${gIcon('battle/power_lightning.webp', 'md')} Тренировка и Таланты</b>
+      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button>
+    </div>
+    <div class="sub-tabs">
+      <button class="sub-tab ${curSub === 'stats' ? 'active' : ''}" onclick="setTrainSub('stats')">${gIcon('battle/power_lightning.webp', 'sm')} Тренировка</button>
+      <button class="sub-tab ${curSub === 'talents' ? 'active' : ''}" onclick="setTrainSub('talents')">${gIcon('talents/talent_point.webp', 'sm')} Таланты${availPts ? ` <span class="m-badge green" style="padding:1px 5px">${availPts}</span>` : ''}</button>
+    </div>`;
+
+  if (curSub === 'talents') {
+    return headHtml + renderLordTalentsTab();
+  }
+
   const multBtns = [1, 5, 10].map(m =>
     `<button class="mult-btn ${ui.trainMult === m ? 'active' : ''}" onclick="setTrainMult(${m})">x${m}</button>`
   ).join('');
@@ -1819,18 +2012,22 @@ function renderTraining() {
     const plan = calcTrainingPlan(st.key, ui.trainMult);
     const eff = effLevels(lvl);
     let curBonus = '';
-    if (st.key === 'stamina') curBonus = `Макс. энергия +${fmt(eff * 3)} ⚡ (всего ${getMaxEnergy()} ⚡) · Реген: 1 ⚡ / ${getEnergyRegenSec()}с`;
-    else if (st.key === 'hp') curBonus = `Лорд +${fmt(eff * 65)} HP · Отряд +${fmt(eff * 20)} HP`;
+    if (st.key === 'stamina') {
+      const perMin = (getMaxEnergy() / 120).toFixed(2);
+      curBonus = `Макс. энергия +${fmt(eff * 3)} ⚡ (всего ${getMaxEnergy()} ⚡) · Реген: ~${perMin} ⚡/мин (полный за 2 ч)`;
+    } else if (st.key === 'hp') curBonus = `Лорд +${fmt(eff * 65)} HP · Отряд +${fmt(eff * 20)} HP`;
     else if (st.key === 'atk') curBonus = `Лорд +${fmt(eff * 12)} АТК · Отряд +${fmt(eff * 4)} АТК`;
     else if (st.key === 'armor') curBonus = `Лорд +${fmt(eff * 5)} Защ. · Отряд +${fmt(eff * 2)} Брони`;
-    else curBonus = `+${(lvl * 0.5).toFixed(1)}% Шанс крита · +${eff * 2}% Крит. урон`;
+    else curBonus = `Лорд: +${(lvl * 0.2).toFixed(1)}% Крит, +${eff}% К.урон · Армия: +${(lvl * 0.35).toFixed(2)}% Крит, +${(eff * 1.5).toFixed(1)}% К.урон`;
 
-    const nextIsMilestone = !plan.maxed && ((lvl + 1) % 5 === 0);
-    const canAfford = !plan.maxed && state.gold >= plan.gold && state.ingots >= plan.ingots;
+    const nextIsMilestone = !plan.maxed && !plan.capLocked && ((lvl + 1) % 5 === 0);
+    const canAfford = !plan.maxed && !plan.capLocked && state.gold >= plan.gold && state.ingots >= plan.ingots;
 
     let btnHtml = '';
     if (plan.maxed) {
       btnHtml = `<button class="btn btn-ghost" style="margin:0" disabled>МАКС. УРОВЕНЬ</button>`;
+    } else if (plan.capLocked) {
+      btnHtml = `<button class="btn btn-ghost" style="margin:0" disabled>🔒 Нужен уровень Лорда ${plan.reqLordLvl}</button>`;
     } else {
       const costParts = [
         plan.gold ? `<span class="inline-token">${fmt(plan.gold)} 🪙</span>` : '',
@@ -1848,30 +2045,27 @@ function renderTraining() {
       btnHtml = `<button class="btn ${goldStyle}" ${canAfford ? '' : 'disabled'} onclick="upgradeTraining('${st.key}')">${label}</button>`;
     }
 
+    const capLabel = plan.lordCap !== Infinity ? ` / ${plan.lordCap}` : (st.cap !== Infinity ? ` / ${st.cap}` : '');
     return `
       <div class="panel" style="${nextIsMilestone ? 'border-color:rgba(251,191,36,.6)' : ''}">
         <div class="b-head">
           <span>${st.icon} ${st.name}</span>
-          <span class="b-lvl ${plan.maxed ? 'max' : ''}">Ур. ${lvl}${st.cap !== Infinity ? ' / ' + st.cap : ''}</span>
+          <span class="b-lvl ${plan.maxed || plan.capLocked ? 'max' : ''}">Ур. ${lvl}${capLabel}${lvl > plan.lordCap ? ' (сверх)' : ''}</span>
         </div>
         <div class="muted" style="margin-bottom:4px">${st.desc}</div>
         <div style="font-size:.77rem; margin-bottom:6px">Бонус: <b style="color:#86efac">${curBonus}</b></div>
-        ${!plan.maxed ? `<div class="muted" style="margin-bottom:7px">${nextIsMilestone ? '<b style="color:#fde047">⭐ Рубежный 5-й уровень за 🟨 Слитки — удвоенный прирост!</b>' : `До ×2 рубежа (Ур. ${lvl + (5 - (lvl % 5))}): ${5 - (lvl % 5)} ур.`}</div>` : ''}
+        ${plan.capLocked ? `<div class="muted" style="color:#fde047;margin-bottom:7px">Достигнут потолок для ${state.player.level} ур. Лорда. Повысь уровень Лорда до ${plan.reqLordLvl} ур.</div>` : (!plan.maxed ? `<div class="muted" style="margin-bottom:7px">${nextIsMilestone ? '<b style="color:#fde047">⭐ Рубежный 5-й уровень за 🟨 Слитки — удвоенный прирост!</b>' : `До ×2 рубежа (Ур. ${lvl + (5 - (lvl % 5))}): ${5 - (lvl % 5)} ур.`}</div>` : '')}
         ${btnHtml}
       </div>`;
   }).join('');
 
-  return `
-    <div class="screen-head">
-      <b class="inline-token">${gIcon('battle/power_lightning.webp', 'md')} Тренировка и Таланты</b>
-      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button>
-    </div>
+  return headHtml + `
     <div class="panel muted" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
       <span>Множитель прокачки Лорда и армии</span>
       <div class="mult-switch">${multBtns}</div>
     </div>
     <div class="panel muted">
-      👑 Статы Лорда: <b style="color:#fff">❤️ ${fmt(lord.maxHp)} · ⚔️ ${fmt(lord.atk)} · 🛡️ ${lord.armor}</b> · ${renderCritMetrics(lord.crit, lord.critDmg, true)}<br>
+      👑 Статы Лорда: <b style="color:#fff">❤️ ${fmt(lord.maxHp)} · ⚔️ ${fmt(lord.atk)} · 🛡️ ${lord.armor} · <span class="inline-token">${gIcon('battle/shield_defense.webp', 'sm')} ${Math.round(lord.resilience * 100)}%</span></b> · ${renderCritMetrics(lord.crit, lord.critDmg, true)}<br>
       Уровни 1–4, 6–9… качаются за 🪙 Золото, каждый 5-й уровень (5, 10, 15…) — за 🟨 Золотые слитки с <b>удвоенным приростом</b>. Шанс крита свыше 100% даёт шанс <b class="inline-token">${gIcon('battle/crit_spark.webp', 'sm')} Сверхкрита</b> (+50% к крит. множителю).
     </div>
     <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
@@ -1941,7 +2135,7 @@ function renderCampaign() {
         </div>
         <div class="info">
           <b>${done ? '✅ ' : (si.boss ? `${bossIcon(si.foe.el, 'sm')} ` : `${gIcon('battle/enemy_beast.webp', 'sm')} `)}${si.foe.name}</b> ${si.elite ? '<span class="elite-badge">Элита</span>' : ''} ${bossTag}
-          <div style="margin:2px 0"><span class="el-trait-badge" style="color:${ELEMENTS[si.foe.el].color}">${elIcon(si.foe.el, 'sm')} ${ELEMENTS[si.foe.el].name} · ${foe.traitShort}</span></div>
+          <div style="margin:2px 0;display:flex;flex-wrap:wrap;gap:4px;align-items:center"><span class="el-trait-badge" style="color:${ELEMENTS[si.foe.el].color}">${elIcon(si.foe.el, 'sm')} ${ELEMENTS[si.foe.el].name} · ${foe.traitShort}</span>${foe.resilience ? `<span class="el-trait-badge" style="color:#7dd3fc">${gIcon('battle/shield_defense.webp', 'sm')} Стойк. ${Math.round(foe.resilience * 100)}%</span>` : ''}</div>
           ❤️ ${fmt(foe.maxHp)} · ⚔️ ${fmt(foe.atk)} · 🛡️ ${foe.armor} · Сила: <b style="color:${col}">${fmt(rec)}</b><br>
           Награда: <span class="inline-token">🪙 ${fmt(r.gold)}</span> · <span class="inline-token">${r.xp} ${gIcon('battle/xp_rune.webp', 'sm')}</span> · <span class="inline-token">🟨 ${si.boss ? (done ? 2 : r.ingots) : r.ingots}</span>
         </div>
@@ -2098,6 +2292,7 @@ function renderCity() {
   const trLvls = Object.values(state.training || {}).reduce((s, v) => s + (v || 0), 0);
   const potCnt = Object.values(state.potions || {}).reduce((a, b) => a + (b || 0), 0);
 
+  const availTal = Math.max(0, Math.floor(state.player.level / 5) - LORD_TALENT_NODES.reduce((s, n) => s + (Number(((lordTalents && lordTalents.ranks) || state.lord_talents || {})[n.key]) || 0), 0));
   const tiles = [
     {
       sub: 'army',
@@ -2113,7 +2308,7 @@ function renderCity() {
       title: 'Тренировка и Таланты',
       subTxt: 'Параметры Лорда и таланты отряда',
       status: `Ур. ${trLvls}`,
-      badge: canUpgradeAnyTraining() ? 'Доступно' : '',
+      badge: availTal > 0 ? `+${availTal} тал.` : (canUpgradeAnyTraining() ? 'Доступно' : ''),
       badgeCls: 'green'
     },
     {
@@ -2460,6 +2655,7 @@ function renderCardScreen(id) {
             <span class="inline-token">❤️ HP: <b>${fmt(f.maxHp)}</b></span>
             <span class="inline-token">⚔️ Атака: <b>${fmt(f.atk)}</b></span>
             <span class="inline-token">🛡️ Броня: <b>${f.armor}</b></span>
+            <span class="inline-token">${gIcon('battle/shield_defense.webp', 'sm')} Стойкость: <b>${Math.round(f.resilience * 100)}%</b></span>
             ${renderCritMetrics(f.crit, f.critDmg)}
             <span class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Сила: <b>${fmt(power(f))}</b></span>
             <span>${fx.doubleShot ? `<span class="inline-token">${gIcon('battle/double_strike.webp', 'sm')} Двойной: <b>${Math.round(fx.doubleShot * 100)}%</b></span>` : ''}</span>
@@ -3832,6 +4028,8 @@ async function submitAuth(e) {
     else fetchPatrol();
     if (data.mines) minesData = data.mines;
     else fetchMines();
+    if (data.talents) lordTalents = data.talents;
+    else fetchLordTalents();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
     $('authModal').hidden = true;
     authUi.busy = false;
@@ -3897,6 +4095,8 @@ async function bootGame() {
     else fetchPatrol();
     if (data.mines) minesData = data.mines;
     else fetchMines();
+    if (data.talents) lordTalents = data.talents;
+    else fetchLordTalents();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
     restoreRouteState();
@@ -3941,12 +4141,12 @@ if (typeof document !== 'undefined' && $('hud')) {
   setInterval(() => {
     if (!state || !$('authModal').hidden) return;
     const prev = state.energy;
-    const sec = syncEnergy();
+    const fullSec = syncEnergy();
     const vEl = $('hudEnVal'), tEl = $('hudEnTimer'), bEl = $('hudEnBar');
     const maxEn = getMaxEnergy();
     if (vEl && tEl && bEl) {
       vEl.textContent = `${state.energy}/${maxEn}`;
-      tEl.textContent = state.energy >= maxEn ? 'макс.' : `+1/${sec}с`;
+      tEl.textContent = fmtEnergyFullTimer(fullSec);
       bEl.style.width = `${clamp(state.energy / maxEn * 100, 0, 100)}%`;
     }
     if (state.energy !== prev && ui.tab === 'citadel' && !replay) render();

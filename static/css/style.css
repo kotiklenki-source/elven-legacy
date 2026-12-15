@@ -432,3 +432,7 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .profile-id-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 9px; }
 .profile-id-pill { background: #0a0e17; border: 1px solid var(--border); border-radius: 9px; padding: 7px 9px; font-size: .74rem; min-width: 0; }
 .profile-id-pill b { display: block; font-size: .82rem; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.lord-talent-card { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 9px 10px; margin-bottom: 7px; }
+.lord-talent-card.maxed { border-color: rgba(251,191,36,.55); background: linear-gradient(135deg, rgba(251,191,36,.08), var(--panel) 60%); }
+.lord-talent-ico { width: 42px; height: 42px; border-radius: 10px; background: #0a0e17; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.lord-talent-ico .game-icon { width: 34px; height: 34px; }

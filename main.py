@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import math
 import random
 import secrets
 import sqlite3
@@ -133,6 +134,17 @@ def init_db() -> None:
                 last_claim_ts INTEGER NOT NULL,
                 boost_until_ts INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(user_id, mine_key),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lord_talents (
+                user_id INTEGER PRIMARY KEY,
+                talents_json TEXT NOT NULL DEFAULT '{}',
+                reset_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
             """
@@ -595,6 +607,160 @@ def migrate_campaign_11_save(save_obj: Optional[dict[str, Any]]) -> bool:
     return True
 
 
+def _eff_levels(lvl: int) -> int:
+    lvl = max(0, int(lvl or 0))
+    return lvl + (lvl // 5)
+
+
+ENERGY_FULL_REGEN_SEC = 7200.0
+ENERGY_BASE = 100
+ENERGY_PER_ACC_LVL = 2
+
+
+def calc_max_energy(save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> int:
+    s = save_obj or {}
+    acc_lvl = max(1, int((s.get("player") or {}).get("level") or user_lord_lvl or 1))
+    stam = max(0, int(((s.get("training") or {}).get("stamina")) or 0))
+    return ENERGY_BASE + max(0, acc_lvl - 1) * ENERGY_PER_ACC_LVL + _eff_levels(stam) * 3
+
+
+def sync_energy_state(save_obj: Optional[dict[str, Any]], user_lord_lvl: int, now_ms: int) -> dict[str, Any]:
+    max_en = calc_max_energy(save_obj, user_lord_lvl)
+    sec_per_energy = ENERGY_FULL_REGEN_SEC / float(max(1, max_en))
+    step_ms = sec_per_energy * 1000.0
+    energy_per_min = round(60.0 / sec_per_energy, 3)
+
+    if not isinstance(save_obj, dict):
+        return {
+            "max_energy": max_en,
+            "sec_per_energy": round(sec_per_energy, 4),
+            "energy_full_in_sec": 0,
+            "energy_per_min": energy_per_min,
+            "changed": False,
+        }
+
+    changed = False
+    raw_en = save_obj.get("energy")
+    cur_en = max(0, int(raw_en)) if raw_en is not None else max_en
+    if raw_en is None:
+        changed = True
+
+    raw_ts = save_obj.get("energyTs")
+    energy_ts = float(raw_ts) if isinstance(raw_ts, (int, float)) else float(now_ms)
+    if energy_ts > now_ms:
+        energy_ts = float(now_ms)
+        changed = True
+
+    if cur_en >= max_en:
+        # Не срезаем оверкап, если энергии уже больше максимума
+        if energy_ts != float(now_ms):
+            energy_ts = float(now_ms)
+            changed = True
+        full_in_sec = 0
+    else:
+        elapsed_ms = max(0.0, float(now_ms) - energy_ts)
+        gained = int((elapsed_ms / 1000.0) / sec_per_energy)
+        if gained > 0:
+            cur_en = min(max_en, cur_en + gained)
+            if cur_en >= max_en:
+                energy_ts = float(now_ms)
+            else:
+                energy_ts = energy_ts + gained * step_ms
+            changed = True
+        if cur_en >= max_en:
+            full_in_sec = 0
+        else:
+            missing = max_en - cur_en
+            rem_cur_sec = max(0.0, sec_per_energy - ((float(now_ms) - energy_ts) / 1000.0))
+            full_in_sec = max(1, int(math.ceil(rem_cur_sec + (missing - 1) * sec_per_energy)))
+
+    save_obj["energy"] = cur_en
+    save_obj["energyTs"] = energy_ts
+    return {
+        "max_energy": max_en,
+        "sec_per_energy": round(sec_per_energy, 4),
+        "energy_full_in_sec": full_in_sec,
+        "energy_per_min": energy_per_min,
+        "changed": changed,
+    }
+
+
+LORD_TALENT_NODES = [
+    {"key": "resilience", "name": "Стойкость",      "max_rank": 5},
+    {"key": "armor",      "name": "Стальной щит",   "max_rank": 5},
+    {"key": "armor_pen",  "name": "Пробитие брони", "max_rank": 5},
+    {"key": "crit_dmg",   "name": "Крит. урон",     "max_rank": 5},
+    {"key": "army_boost", "name": "Усиление Армии", "max_rank": 5},
+]
+LORD_TALENT_MAP = {n["key"]: n for n in LORD_TALENT_NODES}
+
+
+class TalentAllocatePayload(BaseModel):
+    node_key: str
+
+
+def get_lord_talents_payload(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: Optional[dict[str, Any]],
+    user_lord_lvl: int = 1,
+) -> dict[str, Any]:
+    lord_lvl = max(1, int(((save_obj or {}).get("player") or {}).get("level") or user_lord_lvl or 1))
+    row = conn.execute(
+        "SELECT talents_json, reset_count FROM lord_talents WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    now_iso = utc_now_iso()
+    if row is None:
+        init_ranks = {}
+        if isinstance(save_obj, dict) and isinstance(save_obj.get("lord_talents"), dict):
+            for k, v in save_obj["lord_talents"].items():
+                if k in LORD_TALENT_MAP:
+                    init_ranks[k] = max(0, min(LORD_TALENT_MAP[k]["max_rank"], int(v or 0)))
+        conn.execute(
+            "INSERT INTO lord_talents (user_id, talents_json, reset_count, updated_at) VALUES (?, ?, 0, ?)",
+            (user_id, json.dumps(init_ranks), now_iso),
+        )
+        ranks_raw = init_ranks
+        reset_count = 0
+    else:
+        try:
+            ranks_raw = json.loads(row["talents_json"] or "{}")
+        except Exception:
+            ranks_raw = {}
+        reset_count = int(row["reset_count"] or 0)
+
+    ranks = {
+        n["key"]: max(0, min(n["max_rank"], int(ranks_raw.get(n["key"]) or 0)))
+        for n in LORD_TALENT_NODES
+    }
+    total_points = lord_lvl // 5
+    spent = sum(ranks.values())
+    available = max(0, total_points - spent)
+    reset_cost_gems = 0 if reset_count == 0 else min(100, 15 + (reset_count - 1) * 10)
+    bonuses = {
+        "resilience_lord": round(ranks["resilience"] * 0.04, 4),
+        "resilience_army": round(ranks["resilience"] * 0.02, 4),
+        "armor_lord": ranks["armor"] * 12,
+        "armor_army": ranks["armor"] * 5,
+        "armor_pen_lord": round(ranks["armor_pen"] * 0.05, 4),
+        "armor_pen_army": round(ranks["armor_pen"] * 0.03, 4),
+        "crit_dmg_lord": round(ranks["crit_dmg"] * 0.12, 4),
+        "crit_dmg_army": round(ranks["crit_dmg"] * 0.08, 4),
+        "army_hp_pct": round(ranks["army_boost"] * 0.06, 4),
+        "army_atk_pct": round(ranks["army_boost"] * 0.06, 4),
+    }
+    return {
+        "ranks": ranks,
+        "total_points": total_points,
+        "spent": spent,
+        "available": available,
+        "reset_count": reset_count,
+        "reset_cost_gems": reset_cost_gems,
+        "next_point_lvl": (total_points + 1) * 5,
+        "bonuses": bonuses,
+    }
+
+
 def _progress_from_save(save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> tuple[int, int]:
     s = save_obj or {}
     migrate_campaign_11_save(s)
@@ -853,6 +1019,9 @@ async def register(payload: RegisterPayload):
     total_power = max(0, int(payload.total_power or 0))
     if save_obj is not None:
         migrate_campaign_11_save(save_obj)
+        en_meta = sync_energy_state(save_obj, lord_lvl, now_ms)
+    else:
+        en_meta = sync_energy_state(None, lord_lvl, now_ms)
     save_text = json.dumps(save_obj, ensure_ascii=False) if save_obj is not None else None
 
     with get_db() as conn:
@@ -874,6 +1043,7 @@ async def register(payload: RegisterPayload):
         equip_payload = get_user_equipment_payload(conn, user_id)
         patrol_payload = get_patrol_payload(conn, user_id, save_obj, lord_lvl)
         mines_payload = get_mines_payload(conn, user_id, save_obj, lord_lvl)
+        talents_payload = get_lord_talents_payload(conn, user_id, save_obj, lord_lvl)
         conn.commit()
 
     return {
@@ -886,6 +1056,8 @@ async def register(payload: RegisterPayload):
         "equipment": equip_payload,
         "patrol": patrol_payload,
         "mines": mines_payload,
+        "talents": talents_payload,
+        "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
 
@@ -903,11 +1075,19 @@ async def login(payload: LoginPayload):
         if not user or not verify_password(payload.password, user["password_hash"]):
             raise HTTPException(status_code=401, detail="Неверный логин или пароль")
 
+        now_ms = utc_now_ms()
         token = create_session(conn, user["id"])
         equip_payload = get_user_equipment_payload(conn, user["id"])
         save_obj = json.loads(user["save_json"]) if user["save_json"] else None
+        en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
+        if save_obj is not None and en_meta["changed"]:
+            conn.execute(
+                "UPDATE users SET save_json = ? WHERE id = ?",
+                (json.dumps(save_obj, ensure_ascii=False), user["id"]),
+            )
         patrol_payload = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
         mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
 
     return {
@@ -920,17 +1100,27 @@ async def login(payload: LoginPayload):
         "equipment": equip_payload,
         "patrol": patrol_payload,
         "mines": mines_payload,
-        "server_time_ms": utc_now_ms(),
+        "talents": talents_payload,
+        "energy_meta": en_meta,
+        "server_time_ms": now_ms,
     }
 
 
 @app.get("/api/me")
 async def me(user: sqlite3.Row = Depends(get_current_user)):
+    now_ms = utc_now_ms()
     save_obj = json.loads(user["save_json"]) if user["save_json"] else None
     with get_db() as conn:
+        en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
+        if save_obj is not None and en_meta["changed"]:
+            conn.execute(
+                "UPDATE users SET save_json = ? WHERE id = ?",
+                (json.dumps(save_obj, ensure_ascii=False), user["id"]),
+            )
         equip_payload = get_user_equipment_payload(conn, user["id"])
         patrol_payload = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
         mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
     return {
         "user_id": user["id"],
@@ -941,7 +1131,9 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "equipment": equip_payload,
         "patrol": patrol_payload,
         "mines": mines_payload,
-        "server_time_ms": utc_now_ms(),
+        "talents": talents_payload,
+        "energy_meta": en_meta,
+        "server_time_ms": now_ms,
     }
 
 
@@ -951,11 +1143,10 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
     now_ms = utc_now_ms()
     save_obj = dict(payload.save_json)
     migrate_campaign_11_save(save_obj)
-    if isinstance(save_obj.get("energyTs"), (int, float)) and save_obj["energyTs"] > now_ms:
-        save_obj["energyTs"] = now_ms
+    lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or payload.lord_level or 1))
+    en_meta = sync_energy_state(save_obj, lord_lvl, now_ms)
 
     incoming_rev = int(save_obj.get("_rev") or 0)
-    lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or payload.lord_level or 1))
     total_power = max(0, int(payload.total_power or 0))
 
     with get_db() as conn:
@@ -969,6 +1160,7 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
                 "stale": True,
                 "save_json": cur_obj,
                 "_rev": cur_rev,
+                "energy_meta": sync_energy_state(cur_obj, user["lord_level"], now_ms),
                 "server_time_ms": now_ms,
             }
 
@@ -983,9 +1175,80 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
             """,
             (lord_lvl, total_power, save_text, now_iso, user["id"]),
         )
+        talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, lord_lvl)
         conn.commit()
 
-    return {"ok": True, "_rev": new_rev, "server_time_ms": now_ms}
+    return {"ok": True, "_rev": new_rev, "energy_meta": en_meta, "talents": talents_payload, "server_time_ms": now_ms}
+
+
+@app.get("/api/talents")
+async def api_get_talents(user: sqlite3.Row = Depends(get_current_user)):
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return t
+
+
+@app.post("/api/talents/allocate")
+async def api_allocate_talent(payload: TalentAllocatePayload, user: sqlite3.Row = Depends(get_current_user)):
+    node = LORD_TALENT_MAP.get(payload.node_key)
+    if not node:
+        raise HTTPException(status_code=400, detail="Неизвестный талант")
+    now_iso = utc_now_iso()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
+        if t["available"] < 1:
+            raise HTTPException(status_code=400, detail="Нет доступных очков талантов (1 очко каждые 5 ур. Лорда)")
+        cur_rank = t["ranks"][payload.node_key]
+        if cur_rank >= node["max_rank"]:
+            raise HTTPException(status_code=400, detail="Талант уже максимального уровня")
+        new_ranks = dict(t["ranks"])
+        new_ranks[payload.node_key] = cur_rank + 1
+        conn.execute(
+            "UPDATE lord_talents SET talents_json = ?, updated_at = ? WHERE user_id = ?",
+            (json.dumps(new_ranks), now_iso, user["id"]),
+        )
+        if isinstance(save_obj, dict) and save_obj:
+            save_obj["lord_talents"] = new_ranks
+            save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+            conn.execute(
+                "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+            )
+        new_t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return {"ok": True, "talents": new_t, "_rev": save_obj.get("_rev")}
+
+
+@app.post("/api/talents/reset")
+async def api_reset_talents(user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
+        if t["spent"] <= 0:
+            raise HTTPException(status_code=400, detail="Нет распределённых талантов")
+        cost = int(t["reset_cost_gems"])
+        cur_gems = int(save_obj.get("gems") or 0)
+        if cost > 0 and cur_gems < cost:
+            raise HTTPException(status_code=400, detail=f"Недостаточно самоцветов (нужно {cost})")
+        if cost > 0:
+            save_obj["gems"] = cur_gems - cost
+        save_obj["lord_talents"] = {}
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        conn.execute(
+            "UPDATE lord_talents SET talents_json = '{}', reset_count = reset_count + 1, updated_at = ? WHERE user_id = ?",
+            (now_iso, user["id"]),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return {"ok": True, "talents": new_t, "gems": int(save_obj.get("gems") or 0), "_rev": save_obj.get("_rev")}
 
 
 @app.post("/api/claim-ad-reward")
@@ -1367,6 +1630,7 @@ async def quick_patrol(user: sqlite3.Row = Depends(get_current_user)):
         if patrol["quick_runs_today"] >= PATROL_QUICK_MAX_DAILY:
             raise HTTPException(status_code=429, detail="Дневной лимит быстрых вылазок исчерпан (5/5)")
 
+        en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
         cur_en = int(save_obj.get("energy") or 0)
         if cur_en < PATROL_QUICK_ENERGY_COST:
             raise HTTPException(status_code=400, detail=f"Нужно {PATROL_QUICK_ENERGY_COST} энергии")
@@ -1374,6 +1638,8 @@ async def quick_patrol(user: sqlite3.Row = Depends(get_current_user)):
         rates = patrol["rates"]
         rg_key = patrol["active_reagent"]["key"]
         claimed = {k: int(v * PATROL_QUICK_HOURS) for k, v in rates.items()}
+        if cur_en >= en_meta["max_energy"]:
+            save_obj["energyTs"] = now_ms
         save_obj["energy"] = cur_en - PATROL_QUICK_ENERGY_COST
         save_obj["gold"] = int(save_obj.get("gold") or 0) + claimed["gold"]
         save_obj["ore"] = int(save_obj.get("ore") or 0) + claimed["ore"]
@@ -1572,10 +1838,13 @@ async def boost_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get
         if not m or not m["unlocked"]:
             raise HTTPException(status_code=400, detail="Шахта ещё закрыта")
 
+        en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
         cur_en = int(save_obj.get("energy") or 0)
         if cur_en < MINE_BOOST_ENERGY_COST:
             raise HTTPException(status_code=400, detail=f"Нужно {MINE_BOOST_ENERGY_COST} энергии")
 
+        if cur_en >= en_meta["max_energy"]:
+            save_obj["energyTs"] = now_ms
         save_obj["energy"] = cur_en - MINE_BOOST_ENERGY_COST
         new_until = max(now_ms, int(m["boost_until_ts"] or 0)) + MINE_BOOST_DURATION_MS
         conn.execute(

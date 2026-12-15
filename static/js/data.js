@@ -3,13 +3,13 @@
 
 const BASE_ENERGY = 100;
 const ENERGY_PER_ACC_LVL = 2;
-const ENERGY_REGEN_SEC = 15;
+const ENERGY_FULL_REGEN_SEC = 7200;
 const CAMPAIGN_ENERGY_COST = 10;
 const HUNT_ENERGY_COST = 10;
 
 const ELEMENTS = {
   common:   { id: 'common',   name: 'Базовый',  emoji: '🌿', color: '#10b981', mult: 1.0,  strongVs: null,       passive: 'Регенерация леса: +5% HP каждый ход',        fx: { regen: 0.05 } },
-  frost:    { id: 'frost',    name: 'Ледяной',  emoji: '❄️', color: '#38bdf8', mult: 1.25, strongVs: 'infernal', passive: 'Мороз: входящий урон −20%',                  fx: { dmgReduce: 0.2 } },
+  frost:    { id: 'frost',    name: 'Ледяной',  emoji: '❄️', color: '#38bdf8', mult: 1.25, strongVs: 'infernal', passive: 'Мороз: урон −20%, Стойкость +12%',          fx: { dmgReduce: 0.2, resilience: 0.12 } },
   infernal: { id: 'infernal', name: 'Огненный', emoji: '🔥', color: '#f97316', mult: 1.3,  strongVs: 'frost',    passive: 'Пламя: +25% критического урона',             fx: { critDmg: 0.25 } },
   ancient:  { id: 'ancient',  name: 'Древний',  emoji: '☀️', color: '#eab308', mult: 1.35, strongVs: 'void',     passive: 'Свет: лечит раненого союзника при атаке',    fx: { allyHeal: 0.3 } },
   void:     { id: 'void',     name: 'Теневой',  emoji: '🔮', color: '#a855f7', mult: 1.45, strongVs: 'ancient',  passive: 'Бездна: вампиризм 25% от нанесённого урона', fx: { lifesteal: 0.25 } }
@@ -216,7 +216,15 @@ const TRAINING_STATS = [
   { key: 'hp',      icon: '❤️', name: 'Здоровье Лорда',        cap: Infinity, baseGold: 118, stepGold: 46, desc: '+65 HP Лорду и +20 HP отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
   { key: 'atk',     icon: '⚔️', name: 'Атака Лорда',           cap: Infinity, baseGold: 124, stepGold: 50, desc: '+12 Атаки Лорду и +4 Атаки отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
   { key: 'armor',   icon: '🛡️', name: 'Защита Лорда',          cap: Infinity, baseGold: 110, stepGold: 42, desc: '+5 Защиты Лорду и +2 Брони отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
-  { key: 'crit',    icon: '💎', name: 'Дар Древних (Крит армии)', cap: MAX_CRIT_TRAINING, baseGold: 182, stepGold: 65, desc: '+0.5% Шанса крита и +2% Крит. урона всей армии (на 5-м ур. ×2 крит. урон; крит >100% → 💥 Сверхкрит)' }
+  { key: 'crit',    icon: '💎', name: 'Дар Древних (Крит)',     cap: MAX_CRIT_TRAINING, baseGold: 182, stepGold: 65, desc: 'Лорд: +0.2% Крита и +1% К.урона · Армия: +0.35% Крита и +1.5% К.урона (каждый 5-й ур. ×2 К.урон)' }
+];
+
+const LORD_TALENT_NODES = [
+  { key: 'resilience', icon: 'battle/shield_defense.webp',   name: 'Стойкость',      maxRank: 5, desc: '+4% Стойкости Лорду и +2% Армии за ур. (антикрит)' },
+  { key: 'armor',      icon: 'battle/defense.webp',          name: 'Стальной щит',   maxRank: 5, desc: '+12 Брони Лорду и +5 Брони Армии за ур.' },
+  { key: 'armor_pen',  icon: 'talents/effect_armor_break.webp', name: 'Пробитие брони', maxRank: 5, desc: '+5% Пробития брони Лорду и +3% Армии за ур.' },
+  { key: 'crit_dmg',   icon: 'battle/crit_spark.webp',       name: 'Крит. урон',     maxRank: 5, desc: '+12% Крит. урона Лорду и +8% Армии за ур.' },
+  { key: 'army_boost', icon: 'battle/war_banner.webp',       name: 'Усиление Армии', maxRank: 5, desc: '+6% HP и +6% Атаки всем воинам отряда за ур.' }
 ];
 
 /* Кланы */
