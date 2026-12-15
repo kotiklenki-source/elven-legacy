@@ -137,6 +137,16 @@ def init_db() -> None:
             )
             """
         )
+        for urow in conn.execute("SELECT id, save_json FROM users WHERE save_json IS NOT NULL").fetchall():
+            try:
+                sobj = json.loads(urow["save_json"])
+                if migrate_campaign_11_save(sobj):
+                    conn.execute(
+                        "UPDATE users SET save_json = ? WHERE id = ?",
+                        (json.dumps(sobj, ensure_ascii=False), urow["id"]),
+                    )
+            except Exception:
+                pass
         conn.commit()
         try:
             jm = conn.execute("PRAGMA journal_mode").fetchone()
@@ -563,11 +573,34 @@ class MineActionPayload(BaseModel):
     mine_key: str = "all"
 
 
+STAGES_PER_CHAPTER = 11
+TOTAL_CAMPAIGN_STAGES = 20 * STAGES_PER_CHAPTER
+
+
+def migrate_campaign_11_save(save_obj: Optional[dict[str, Any]]) -> bool:
+    if not isinstance(save_obj, dict):
+        return False
+    camp = save_obj.get("campaign")
+    if not isinstance(camp, dict):
+        camp = {"cleared": 0}
+        save_obj["campaign"] = camp
+    if camp.get("v11"):
+        return False
+    old_cleared = max(0, int(camp.get("cleared") or 0))
+    if old_cleared > 0:
+        old_ch = old_cleared // 10
+        old_st = old_cleared % 10
+        camp["cleared"] = min(TOTAL_CAMPAIGN_STAGES, old_ch * STAGES_PER_CHAPTER + old_st)
+    camp["v11"] = True
+    return True
+
+
 def _progress_from_save(save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> tuple[int, int]:
     s = save_obj or {}
+    migrate_campaign_11_save(s)
     lvl = max(1, int((s.get("player") or {}).get("level") or user_lord_lvl or 1))
     cleared = int((s.get("campaign") or {}).get("cleared") or 0)
-    chapters = cleared // 10
+    chapters = cleared // STAGES_PER_CHAPTER
     return lvl, chapters
 
 
@@ -818,6 +851,8 @@ async def register(payload: RegisterPayload):
     else:
         lord_lvl = max(1, int(payload.lord_level or 1))
     total_power = max(0, int(payload.total_power or 0))
+    if save_obj is not None:
+        migrate_campaign_11_save(save_obj)
     save_text = json.dumps(save_obj, ensure_ascii=False) if save_obj is not None else None
 
     with get_db() as conn:
@@ -915,6 +950,7 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
     now_iso = utc_now_iso()
     now_ms = utc_now_ms()
     save_obj = dict(payload.save_json)
+    migrate_campaign_11_save(save_obj)
     if isinstance(save_obj.get("energyTs"), (int, float)) and save_obj["energyTs"] > now_ms:
         save_obj["energyTs"] = now_ms
 

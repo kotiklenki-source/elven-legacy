@@ -155,6 +155,9 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 /* Этапы Похода (1v1) и Охоты (5v5) */
 .stage { display: flex; gap: 10px; align-items: center; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin-bottom: 8px; }
 .stage.boss { border-color: #92400e; background: linear-gradient(90deg, rgba(120,53,15,.35), var(--panel) 62%); }
+.stage.elite { border-color: rgba(168,85,247,.55); background: linear-gradient(90deg, rgba(88,28,135,.22), var(--panel) 62%); }
+.elite-badge { display: inline-block; background: rgba(168,85,247,.25); border: 1px solid rgba(192,132,252,.6); color: #e9d5ff; font-size: .62rem; font-weight: 800; padding: 1px 5px; border-radius: 5px; vertical-align: middle; white-space: nowrap; }
+.el-trait-badge { display: inline-flex; align-items: center; gap: 3px; font-size: .62rem; font-weight: 700; padding: 1px 5px; border-radius: 5px; background: rgba(15,23,42,.85); border: 1px solid rgba(148,163,184,.28); white-space: nowrap; }
 .stage.locked { opacity: .45; }
 .stage .foe-ava { width: 50px; height: 50px; border-radius: 10px; overflow: hidden; border: 1px solid var(--border); flex-shrink: 0; background: #07090d; position: relative; }
 .stage .foe-ava img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -290,6 +293,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rar-b-6 { color: #fda4af; background: rgba(76,5,25,.88); }
 
 .local-res-bar { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 9px; padding: 7px 8px; background: #0c1018; border: 1px solid var(--border); border-radius: 10px; }
+.card-res-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 9px; padding: 7px 8px; background: #0c1018; border: 1px solid var(--border); border-radius: 10px; }
+.card-res-grid .res-pill { justify-content: center; width: 100%; }
 .chest-modal { position: fixed; inset: 0; background: rgba(3,5,10,.84); z-index: 250; display: flex; align-items: center; justify-content: center; padding: 14px; backdrop-filter: blur(6px); }
 .chest-modal[hidden] { display: none; }
 .chest-box { width: 100%; max-width: 390px; background: linear-gradient(180deg, #171f30, #101521); border: 2px solid var(--gold); border-radius: 18px; padding: 18px 14px; text-align: center; box-shadow: 0 0 36px rgba(251,191,36,.3); }

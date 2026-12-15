@@ -108,26 +108,30 @@ const CAMPAIGN_CHAPTER_DEFS = [
   { name: 'Сердце Мирового Древа', el: 'void',   m1: 'Пожиратель Корней',    m2: 'Вестник Конца Времён',  boss: 'Архилич Бездны',           arts: ['ents_t6_grove_keeper', 'ents_t7_worldtree_avatar', 'ents_t7_worldtree_avatar'] }
 ];
 
-const STAGES_PER_CHAPTER = 10;
+const STAGES_PER_CHAPTER = 11;
 const STAGE_ELEMENTS = ['common', 'frost', 'infernal', 'ancient', 'void'];
 const CAMPAIGN_CHAPTERS = CAMPAIGN_CHAPTER_DEFS.map((d, ch) => {
-  /* Плавная кривая роста статов врагов с 1 по 20 главу (10 этапов в главе) */
+  /* Плавная кривая роста статов врагов с 1 по 20 главу (11 этапов: 5 обычных + 5 Элита + Босс) */
   const mult = Math.pow(1.22, ch);
   const baseHp = Math.round((250 + ch * 105) * mult);
   const baseAtk = Math.round((30 + ch * 11) * Math.pow(1.19, ch));
   const baseArm = Math.round(9 + ch * 8.5);
   const unlockUnit = UNITS.find(u => u.reqChapter === ch + 1) || null;
+  const totalStageCount = CAMPAIGN_CHAPTER_DEFS.length * STAGES_PER_CHAPTER;
   const foes = [];
   for (let s = 0; s < STAGES_PER_CHAPTER; s++) {
     const isBoss = s === STAGES_PER_CHAPTER - 1;
-    const stepScale = 1 + s * 0.065;
-    const el = STAGE_ELEMENTS[s % 5];
-    const progress = (ch * STAGES_PER_CHAPTER + s) / 199;
+    const isElite = !isBoss && s >= 5;
+    const stepScale = 1 + (s % 5) * 0.05 + (isElite ? 0.08 : 0) + (isBoss ? 0.12 : 0);
+    const eliteMult = isElite ? 1.30 : 1;
+    const el = isBoss ? (d.el || STAGE_ELEMENTS[ch % 5]) : STAGE_ELEMENTS[s % 5];
+    const progress = (ch * STAGES_PER_CHAPTER + s) / (totalStageCount - 1);
     const foeTier = Math.min(7, 1 + Math.floor(progress * 6.5));
-    const foeRank = Math.min(6, 1 + Math.floor(progress * 5.5));
+    const foeRank = Math.min(6, 1 + Math.floor(progress * 5.5) + (isElite ? 1 : 0));
+    const clampedRank = Math.min(6, foeRank);
     const cls = (s + ch) % 2 === 0 ? 'ents' : 'archers';
     const unitPool = UNITS.filter(u => u.cls === cls && u.tier === foeTier);
-    const art = unitPool.length ? unitPool[0].file : d.arts[s < 4 ? 0 : (s < 8 ? 1 : 2)];
+    const art = unitPool.length ? unitPool[0].file : d.arts[s < 5 ? 0 : (s < 10 ? 1 : 2)];
     const fName = isBoss ? d.boss : `${s < 5 ? d.m1 : d.m2} (${s + 1})`;
     foes.push({
       name: fName,
@@ -135,10 +139,11 @@ const CAMPAIGN_CHAPTERS = CAMPAIGN_CHAPTER_DEFS.map((d, ch) => {
       cls,
       el,
       tier: foeTier,
-      rank: foeRank,
-      hp: Math.round(baseHp * stepScale * (isBoss ? 1.55 : 1)),
-      atk: Math.round(baseAtk * stepScale * (isBoss ? 1.25 : 1)),
-      armor: Math.round(baseArm + s + (isBoss ? 8 : 0)),
+      rank: clampedRank,
+      hp: Math.round(baseHp * stepScale * eliteMult * (isBoss ? 2.7 : 1)),
+      atk: Math.round(baseAtk * stepScale * eliteMult * (isBoss ? 1.45 : 1)),
+      armor: Math.round((baseArm + s + (isBoss ? 10 : 0)) * (isElite ? 1.25 : 1)),
+      elite: isElite,
       boss: isBoss
     });
   }
