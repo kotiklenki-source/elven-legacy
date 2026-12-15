@@ -5,6 +5,8 @@ const SAVE_KEY = 'elven_legacy_v3';
 const TOKEN_KEY = 'elven_auth_token';
 let authToken = localStorage.getItem(TOKEN_KEY) || '';
 let currentUser = null;
+let currentUserId = null;
+let routeInitialized = false;
 let serverOffsetMs = 0;
 let saveDebounceTimer = null;
 let isSavingServer = false;
@@ -1062,7 +1064,7 @@ function fightRift(key) {
 }
 
 /* ============ ДЕЙСТВИЯ ПРОКАЧКИ И НАВИГАЦИЯ ============ */
-function go(tab) {
+function go(tab, sub) {
   if (replay) {
     if (!replay.done) return toast('Заверши бой или нажми «← Назад» для отступления', 'in_battle');
     closeBattle(true);
@@ -1076,18 +1078,103 @@ function go(tab) {
   ui.cardId = null;
   if (tab === 'campaign') ui.chapter = currentCampaignChapter();
   if (tab === 'hunt') ui.huntLootHtml = '';
-  if (tab === 'city') ui.citySub = null;
-  if (tab === 'training') { ui.tab = 'hero'; ui.heroSub = 'training'; }
-  else if (tab === 'army') { ui.tab = 'hero'; ui.heroSub = 'army'; }
-  else { ui.tab = tab; }
+  if (tab === 'hero') {
+    ui.tab = 'hero';
+    ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : (['equip', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip');
+    ui.citySub = null;
+  } else if (tab === 'city') {
+    ui.tab = 'city';
+    const validCitySubs = ['army', 'training', 'forge', 'shop', 'buildings', 'alchemy'];
+    ui.citySub = validCitySubs.includes(sub) ? sub : null;
+  } else if (tab === 'training') {
+    ui.tab = 'city';
+    ui.citySub = 'training';
+  } else if (tab === 'army') {
+    ui.tab = 'city';
+    ui.citySub = 'army';
+  } else {
+    ui.tab = tab;
+    ui.citySub = null;
+  }
   render();
   window.scrollTo(0, 0);
   if (tab === 'campaign') scrollActiveCampaignChip();
 }
 function setHeroSub(sub) {
   ui.cardId = null;
-  ui.heroSub = sub;
+  ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : 'equip';
   render();
+}
+
+const ROUTE_KEY = 'elven_ui_route_v1';
+function buildRouteHash() {
+  if (ui.tab === 'hero') return `#hero/${ui.heroSub || 'equip'}`;
+  if (ui.tab === 'city') {
+    if (!ui.citySub) return '#city';
+    if (ui.citySub === 'army' && ui.cardId) return `#city/army/${ui.cardId}`;
+    return `#city/${ui.citySub}`;
+  }
+  return `#${ui.tab || 'citadel'}`;
+}
+function saveRouteState() {
+  try {
+    sessionStorage.setItem(ROUTE_KEY, JSON.stringify({
+      tab: ui.tab,
+      heroSub: ui.heroSub,
+      citySub: ui.citySub,
+      cardId: ui.cardId,
+      forgeTab: ui.forgeTab,
+      shopTierIdx: ui.shopTierIdx
+    }));
+  } catch (e) { }
+  if (typeof window !== 'undefined' && window.history && window.history.replaceState) {
+    const h = buildRouteHash();
+    if (window.location.hash !== h) {
+      window.history.replaceState(null, '', h);
+    }
+  }
+}
+function applyRouteParts(tab, sub, extra) {
+  const validTabs = ['citadel', 'campaign', 'mines', 'hunt', 'arena', 'rifts', 'hero', 'city', 'inventory', 'clans', 'training', 'army'];
+  if (!validTabs.includes(tab)) return false;
+  if (tab === 'army') { tab = 'city'; sub = 'army'; }
+  if (tab === 'training') { tab = 'city'; sub = 'training'; }
+  ui.tab = tab;
+  if (tab === 'hero') {
+    ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : 'equip';
+    ui.citySub = null;
+    ui.cardId = null;
+  } else if (tab === 'city') {
+    const validCitySubs = ['army', 'training', 'forge', 'shop', 'buildings', 'alchemy'];
+    ui.citySub = validCitySubs.includes(sub) ? sub : null;
+    ui.cardId = (ui.citySub === 'army' && extra) ? extra : null;
+  } else {
+    ui.citySub = null;
+    ui.cardId = null;
+  }
+  return true;
+}
+function restoreRouteState() {
+  try {
+    const raw = sessionStorage.getItem(ROUTE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && applyRouteParts(p.tab, p.tab === 'hero' ? p.heroSub : p.citySub, p.cardId)) {
+        if (p.forgeTab === 'enhance' || p.forgeTab === 'polish') ui.forgeTab = p.forgeTab;
+        if (typeof p.shopTierIdx === 'number' || p.shopTierIdx === null) ui.shopTierIdx = p.shopTierIdx;
+      }
+    }
+  } catch (e) { }
+  if (typeof window !== 'undefined' && window.location.hash && window.location.hash.length > 1) {
+    const parts = window.location.hash.slice(1).split('/');
+    applyRouteParts(parts[0], parts[1], parts[2]);
+  }
+}
+function validateRouteWithState() {
+  if (!state) return;
+  if (ui.tab === 'arena' && state.player.level < ARENA_UNLOCK_LVL) ui.tab = 'citadel';
+  if (ui.tab === 'rifts' && state.player.level < RIFTS_UNLOCK_LVL) ui.tab = 'citadel';
+  if (ui.cardId && (!state.cards || !state.cards[ui.cardId])) ui.cardId = null;
 }
 
 function setTrainMult(m) {
@@ -1492,7 +1579,8 @@ const pill = (icon, val, title, extraCls, border) =>
   `<div class="res-pill ${extraCls || ''}" title="${title}"${border ? ` style="border-color:${border}"` : ''}>${icon} <b>${fmt(val)}</b></div>`;
 
 function activeBottomTab() {
-  if (['citadel', 'campaign', 'mines', 'hunt', 'arena', 'rifts'].includes(ui.tab)) return 'citadel';
+  if (['citadel', 'campaign', 'mines', 'hunt', 'arena', 'rifts', 'inventory'].includes(ui.tab)) return 'citadel';
+  if (['city', 'army', 'training'].includes(ui.tab)) return 'city';
   return ui.tab;
 }
 function renderHUD() {
@@ -1500,27 +1588,36 @@ function renderHUD() {
   const p = state.player, need = accountXpNeed(p.level);
   const enSub = state.energy >= maxEn ? 'макс.' : `+1/${nextSec}с`;
   $('hud').innerHTML = rich(`
-    <div class="hud-top">
-      <div class="hud-bars">
-        <div class="xp-wrap xp-wrap-link" onclick="openProfileModal()" title="Открыть Профиль Лорда" role="button" tabindex="0">
-          <div class="xp-label"><span><span class="lvl-pill">Ур. ${p.level}</span> Опыт Лорда</span><span>${fmt(p.xp)}/${fmt(need)}</span></div>
-          ${bar(p.xp, need)}
-        </div>
-        <div class="xp-wrap">
-          <div class="xp-label"><span>⚡ Энергия <b id="hudEnVal" style="color:#7dd3fc">${state.energy}/${maxEn}</b></span><span id="hudEnTimer">${enSub}</span></div>
-          <div class="bar blue"><i id="hudEnBar" style="width:${clamp(state.energy / maxEn * 100, 0, 100)}%"></i></div>
-        </div>
+    <div class="hud-currency-row">
+      <div class="res-grid">
+        ${pill('🪙', state.gold, 'Золото — прокачка и найм')}
+        ${pill('💎', state.gems, 'Самоцветы')}
+        ${pill('🟨', state.ingots, 'Золотые слитки — Прорыв ранга карт и 5-е рубежи', 'ingot-pill')}
       </div>
       <div class="hud-actions">
         <button class="hud-btn test" onclick="testResources()">+ Тест-ресурсы</button>
         <button class="hud-btn" onclick="resetAll()" title="Сбросить прогресс">↺</button>
       </div>
-    </div>
-    <div class="res-grid">
-      ${pill('🪙', state.gold, 'Золото — прокачка и найм')}
-      ${pill('💎', state.gems, 'Самоцветы')}
-      ${pill('🟨', state.ingots, 'Золотые слитки — Прорыв ранга карт и 5-е рубежи', 'ingot-pill')}
     </div>`);
+
+  const bh = $('bottomHud');
+  if (bh) {
+    bh.innerHTML = rich(`
+      <div class="bh-col">
+        <div class="bh-row">
+          <span class="bh-left"><span class="lvl-pill">Ур. ${p.level}</span> <span>Опыт</span></span>
+          <span>${fmt(p.xp)}/${fmt(need)}</span>
+        </div>
+        <div class="bh-bar"><i style="width:${clamp(p.xp / need * 100, 0, 100)}%"></i></div>
+      </div>
+      <div class="bh-col">
+        <div class="bh-row">
+          <span class="bh-left">${gIcon('battle/stamina_potion.webp', 'sm')} <b id="hudEnVal" style="color:#7dd3fc">${state.energy}/${maxEn}</b></span>
+          <span id="hudEnTimer">${enSub}</span>
+        </div>
+        <div class="bh-bar blue"><i id="hudEnBar" style="width:${clamp(state.energy / maxEn * 100, 0, 100)}%"></i></div>
+      </div>`);
+  }
 
   const curNav = activeBottomTab();
   $('nav').innerHTML = NAV.map(n =>
@@ -1662,7 +1759,7 @@ function renderCitadel() {
   const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
   return `
     <div class="panel citadel-head">
-      <div class="lord-banner clickable" onclick="openProfileModal()" title="Открыть Профиль Лорда">
+      <div class="lord-banner clickable" onclick="go('hero','profile')" title="Открыть Профиль Героя">
         <div class="lord-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
         <div style="flex:1;min-width:0">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
@@ -1745,13 +1842,24 @@ function renderTraining() {
   }).join('');
 
   return `
-    <h2 class="sec">
-      <span>⚡ Тренировка Лорда</span>
+    <div class="screen-head">
+      <b class="inline-token">${gIcon('battle/power_lightning.webp', 'md')} Тренировка и Таланты</b>
+      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button>
+    </div>
+    <div class="panel muted" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+      <span>Множитель прокачки Лорда и армии</span>
       <div class="mult-switch">${multBtns}</div>
-    </h2>
+    </div>
     <div class="panel muted">
       👑 Статы Лорда: <b style="color:#fff">❤️ ${fmt(lord.maxHp)} · ⚔️ ${fmt(lord.atk)} · 🛡️ ${lord.armor}</b> · ${renderCritMetrics(lord.crit, lord.critDmg, true)}<br>
       Уровни 1–4, 6–9… качаются за 🪙 Золото, каждый 5-й уровень (5, 10, 15…) — за 🟨 Золотые слитки с <b>удвоенным приростом</b>. Шанс крита свыше 100% даёт шанс <b class="inline-token">${gIcon('battle/crit_spark.webp', 'sm')} Сверхкрита</b> (+50% к крит. множителю).
+    </div>
+    <div class="panel" style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <div style="min-width:0">
+        <b class="inline-token" style="font-size:.82rem">${gIcon('talents/talent_point.webp', 'sm')} Таланты юнитов</b>
+        <div class="muted">Открываются на 5, 15 и 25 ур. внутри карточек воинов</div>
+      </div>
+      <button class="btn btn-sm" style="flex-shrink:0" onclick="openCitySub('army')">К Армии →</button>
     </div>
     <div class="b-grid">${cards}</div>`;
 }
@@ -1949,72 +2057,91 @@ function alchemyPanel() {
 
 function openCitySub(sub) {
   ui.citySub = sub || null;
+  ui.cardId = null;
   if (sub === 'shop') ui.shopTierIdx = null;
   render();
   window.scrollTo(0, 0);
 }
 
 function renderCity() {
-  if (ui.citySub === 'shop') return renderCityShop();
+  if (ui.citySub === 'army') return renderArmy();
+  if (ui.citySub === 'training') return renderTraining();
   if (ui.citySub === 'forge') return renderCityForge();
+  if (ui.citySub === 'shop') return renderCityShop();
   if (ui.citySub === 'buildings') return renderCityBuildings();
   if (ui.citySub === 'alchemy') return renderCityAlchemy();
 
   const maxTier = unlockedUnitTier();
   const pendingPol = ((lordEquip && lordEquip.items) || []).filter(x => x.pending).length;
-  const cards = [
+  const totalEnh = ((lordEquip && lordEquip.items) || []).reduce((s, x) => s + x.enhance_level, 0);
+  const trLvls = Object.values(state.training || {}).reduce((s, v) => s + (v || 0), 0);
+  const potCnt = Object.values(state.potions || {}).reduce((a, b) => a + (b || 0), 0);
+
+  const tiles = [
     {
-      sub: 'shop',
-      icon: gIcon('equipment/city_equip_shop.webp', 'md'),
-      title: 'Лавка снаряжения',
-      subTxt: '11 тиров комплектов (Ур. 1–100) · перенос заточки',
-      status: `Ур. ${state.player.level}`,
+      sub: 'army',
+      icon: gIcon('battle/warrior_card.webp', 'lg'),
+      title: 'Армия',
+      subTxt: 'Отряд и прокачка карточек воинов',
+      status: `${activeSquadIds().length}/${maxSquadSlots()} слотов`,
       badge: ''
     },
     {
+      sub: 'training',
+      icon: gIcon('battle/power_lightning.webp', 'lg'),
+      title: 'Тренировка и Таланты',
+      subTxt: 'Параметры Лорда и таланты отряда',
+      status: `Ур. ${trLvls}`,
+      badge: canUpgradeAnyTraining() ? 'Доступно' : '',
+      badgeCls: 'green'
+    },
+    {
       sub: 'forge',
-      icon: gIcon('equipment/city_forge.webp', 'md'),
+      icon: gIcon('equipment/city_forge.webp', 'lg'),
       title: 'Кузница',
-      subTxt: 'Заточка (+0..+15) и Шлифовка (60–100%) экипировки',
-      status: `${((lordEquip && lordEquip.items) || []).reduce((s, x) => s + x.enhance_level, 0)} зат.`,
+      subTxt: 'Заточка +0..+15 и Шлифовка',
+      status: `${totalEnh} зат.`,
       badge: pendingPol ? `${pendingPol}` : '',
       badgeCls: 'amber'
     },
     {
+      sub: 'shop',
+      icon: gIcon('equipment/city_equip_shop.webp', 'lg'),
+      title: 'Лавка снаряжения',
+      subTxt: '11 тиров сетов (Ур. 1–100)',
+      status: `Ур. ${state.player.level}`,
+      badge: ''
+    },
+    {
       sub: 'buildings',
-      icon: gIcon('battle/bld_market.webp', 'md'),
+      icon: gIcon('battle/bld_market.webp', 'lg'),
       title: 'Постройки и Найм',
-      subTxt: 'Древо Лучников, Роща Энтов и найм воинов',
+      subTxt: 'Древо Лучников, Роща и найм',
       status: `T1–T${maxTier}`,
       badge: canUpgradeAnyBuilding() ? 'Улучшить' : '',
       badgeCls: 'green'
     },
     {
       sub: 'alchemy',
-      icon: gIcon('resources/potion_health.webp', 'md'),
+      icon: gIcon('battle/bld_alchemy.webp', 'lg'),
       title: 'Алхимия',
-      subTxt: 'Зелья исцеления, бомбы, каменная кожа и ярость',
-      status: `${Object.values(state.potions).reduce((a, b) => a + (b || 0), 0)} шт.`,
+      subTxt: 'Зелья, амулеты и будущий крафт',
+      status: `${potCnt} шт.`,
       badge: ''
     }
   ];
 
-  const rows = cards.map(c => `
-    <div class="menu-row" onclick="openCitySub('${c.sub}')">
-      <span class="m-ico">${c.icon}</span>
-      <div class="m-main">
-        <div class="m-title">${c.title}</div>
-        <div class="m-sub">${c.subTxt}</div>
-      </div>
-      <div class="m-right">
-        <span class="m-status">${c.status}</span>
-        ${c.badge ? `<span class="m-badge ${c.badgeCls || ''}">${c.badge}</span>` : ''}
-        <span class="m-arr">›</span>
-      </div>
-    </div>`).join('');
+  const gridHtml = tiles.map(t => `
+    <button type="button" class="city-tile" onclick="openCitySub('${t.sub}')">
+      ${t.badge ? `<span class="m-badge ${t.badgeCls || ''}">${t.badge}</span>` : ''}
+      <div class="city-tile-ico">${t.icon}</div>
+      <div class="city-tile-title">${t.title}</div>
+      <div class="city-tile-sub">${t.subTxt}</div>
+      <div class="city-tile-foot"><span class="m-status">${t.status}</span></div>
+    </button>`).join('');
 
-  return `<div class="screen-head"><b>${gIcon('battle/bld_market.webp', 'md')} Город</b><span class="muted">Выбери здание</span></div>
-    <div class="menu-list">${rows}</div>`;
+  return `<div class="screen-head"><b class="inline-token">${gIcon('battle/bld_market.webp', 'md')} Город</b><span class="muted">6 кварталов</span></div>
+    <div class="city-grid-2x3">${gridHtml}</div>`;
 }
 
 function renderCityShop() {
@@ -2245,10 +2372,20 @@ function renderCityAlchemy() {
   const rgBar = REAGENT_DEFS.map(r =>
     pill(gIcon(r.icon, 'sm'), rg[r.key] || 0, `${r.name} (добывается в Патрулировании)`)
   ).join('');
-  return `<div class="screen-head"><b>${gIcon('resources/potion_health.webp', 'md')} Алхимия</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
+  return `<div class="screen-head"><b class="inline-token">${gIcon('battle/bld_alchemy.webp', 'md')} Алхимия</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
     <div class="local-res-bar">${rgBar}</div>
     <div class="local-res-bar">${pill('🧪', state.potions.heal, 'Исцеление')}${pill('💣', state.potions.bomb, 'Бомбы')}${pill('🪨', state.potions.skin, 'Каменная кожа')}${pill('⚗️', state.potions.rage, 'Ярость')}</div>
-    ${alchemyPanel()}`;
+    ${alchemyPanel()}
+    <div class="coming-soon-box">
+      ${gIcon('equipment/amulet.webp', 'lg')}
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px">
+          <b class="inline-token" style="font-size:.84rem">${gIcon('resources/ancient_rune.webp', 'sm')} Амулеты и рунный крафт</b>
+          <span class="soon-badge">Скоро</span>
+        </div>
+        <div class="muted">Раздел находится в разработке: здесь появится синтез стихийных амулетов и эликсиров из редких реагентов.</div>
+      </div>
+    </div>`;
 }
 
 /* ---- Встроенный экран карточки юнита (без перекрывающей шапку модалки!) ---- */
@@ -2402,7 +2539,7 @@ function renderArmy() {
       <div class="u-body"><div class="u-name">${u.name}${state.squad.includes(u.id) ? ' <span style="color:#4ade80;font-size:.7rem">✓</span>' : ''}</div>${starsHtml(c.stars)}<div class="u-stats-grid"><span class="inline-token">❤️ ${fmt(fi.maxHp)}</span><span class="inline-token">⚔️ ${fmt(fi.atk)}</span><span class="inline-token">🛡️ ${fi.armor}</span><span class="inline-token">🎯 ${Math.round(fi.crit * 100)}%</span></div></div></div>`;
   }).join('');
 
-  return `<h2 class="sec">🃏 Моя Армия <span class="muted">Сила: ${fmt(squadPower())}</span></h2>
+  return `<div class="screen-head"><b class="inline-token">${gIcon('battle/warrior_card.webp', 'md')} Армия <span class="muted">Сила: ${fmt(squadPower())}</span></b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
     <div class="local-res-bar">${pill('📜', state.scrolls, 'Свитки опыта')}${pill('⛏️', state.ore, 'Руда ламинирования')}${pill('❄️', state.contracts.frost, 'Лёд', '', 'var(--frost)')}${pill('🔥', state.contracts.infernal, 'Пламя', '', 'var(--infernal)')}${pill('☀️', state.contracts.ancient, 'Свет', '', 'var(--ancient)')}${pill('🔮', state.contracts.void, 'Тень', '', 'var(--void)')}</div>
     <div class="panel">
       <div class="muted" style="margin-bottom:6px">${ui.swapSlot !== null ? '<b style="color:#fde047">Выбран слот ' + (ui.swapSlot + 1) + ' — нажми на другой открытый слот для перестановки</b>' : `Отряд (${activeSquadIds().length}/${maxSl} слотов из 10) · нажми на слот для перестановки`}</div>
@@ -2461,23 +2598,107 @@ function renderInventory() {
 }
 
 function renderHero() {
-  const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
-  const profBar = `
-    <div class="panel hero-prof-bar" onclick="openProfileModal()" title="Открыть Профиль Лорда" role="button" tabindex="0">
-      <div class="lord-ava lframe-${fr.id}" style="width:40px;height:40px">${img(av.file, av.el, av.cls)}</div>
-      <div style="flex:1;min-width:0">
-        <b class="hero-prof-name">👑 ${lordDisplayName()}</b>
-        <div class="muted hero-prof-meta">${ttl.name} · <span class="nowrap-pair">Мощь Лорда: <b style="color:#e2e8f0">${fmt(lordPower())}</b></span></div>
-      </div>
-      <span class="hero-prof-chev" aria-hidden="true">›</span>
-    </div>`;
-  const subBar = profBar + `
+  const curSub = ['equip', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip';
+  const subBar = `
     <div class="sub-tabs three">
-      <button class="sub-tab ${ui.heroSub === 'equip' ? 'active' : ''}" onclick="setHeroSub('equip')">🛡️ Экипировка</button>
-      <button class="sub-tab ${ui.heroSub === 'training' ? 'active' : ''}" onclick="setHeroSub('training')">⚡ Тренировка</button>
-      <button class="sub-tab ${ui.heroSub === 'army' ? 'active' : ''}" onclick="setHeroSub('army')">🃏 Армия (${activeSquadIds().length}/${maxSquadSlots()})</button>
+      <button class="sub-tab ${curSub === 'equip' ? 'active' : ''}" onclick="setHeroSub('equip')">${gIcon('equipment/chest.webp', 'sm')} Экипировка</button>
+      <button class="sub-tab ${curSub === 'custom' ? 'active' : ''}" onclick="setHeroSub('custom')">${gIcon('battle/lord_vip.webp', 'sm')} Кастомизация</button>
+      <button class="sub-tab ${curSub === 'profile' ? 'active' : ''}" onclick="setHeroSub('profile')">${gIcon('resources/lord_crown.webp', 'sm')} Профиль</button>
     </div>`;
-  return subBar + (ui.heroSub === 'equip' ? renderEquipment() : (ui.heroSub === 'training' ? renderTraining() : renderArmy()));
+  const body = curSub === 'equip'
+    ? renderEquipment()
+    : (curSub === 'custom' ? renderHeroCustom() : renderHeroProfile());
+  return subBar + body;
+}
+
+function renderHeroCustom() {
+  const pr = lordProfile(), av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
+  const avatarsHtml = LORD_AVATARS.map(a =>
+    `<button type="button" class="avatar-opt ${pr.avatar_id === a.id ? 'active' : ''}" title="${a.name}" onclick="setLordAvatar('${a.id}')">${img(a.file, a.el, a.cls)}</button>`
+  ).join('');
+  const framesHtml = LORD_FRAMES.map(f =>
+    `<button type="button" class="frame-opt ${pr.frame_id === f.id ? 'active' : ''}" style="border-color:${f.color}" onclick="setLordFrame('${f.id}')">${f.name}</button>`
+  ).join('');
+  const titlesHtml = LORD_TITLES.map(t => {
+    const ok = state.player.level >= t.reqLvl;
+    return `<button type="button" class="title-opt ${pr.title_id === t.id ? 'active' : ''}" ${ok ? '' : 'disabled'} onclick="setLordTitle('${t.id}')">
+      <b>${t.name}</b><br><small class="muted">${ok ? (pr.title_id === t.id ? '✓ Выбран' : 'Выбрать') : `<span class="inline-token">${gIcon('talents/node_locked.webp', 'sm')} С ${t.reqLvl} ур.</span>`}</small>
+    </button>`;
+  }).join('');
+
+  return `
+    <div class="panel" style="display:flex;align-items:center;gap:10px">
+      <div class="lord-ava lframe-${fr.id}" style="width:54px;height:54px">${img(av.file, av.el, av.cls)}</div>
+      <div style="flex:1;min-width:0">
+        <div class="inline-token" style="font-weight:800;font-size:.94rem">${gIcon('resources/lord_crown.webp', 'sm')} ${lordDisplayName()}</div>
+        <div class="muted">${ttl.name} · Рамка: ${fr.name}</div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="auth-field" style="margin-bottom:8px">
+        <label for="profNameInput">Имя Лорда (3–20 символов)</label>
+        <div class="row">
+          <input class="auth-input" id="profNameInput" maxlength="20" value="${lordDisplayName().replace(/"/g, '&quot;')}">
+          <button type="button" class="btn btn-sm" style="flex:0 0 auto" onclick="saveLordName()">Сохранить</button>
+        </div>
+      </div>
+      <div class="muted" style="margin:6px 0 4px;font-weight:700">Портрет Лорда</div>
+      <div class="avatar-grid">${avatarsHtml}</div>
+      <div class="muted" style="margin:8px 0 4px;font-weight:700">Рамка аватара</div>
+      <div class="frame-row">${framesHtml}</div>
+      <div class="muted" style="margin:8px 0 4px;font-weight:700">Титул</div>
+      <div class="title-list">${titlesHtml}</div>
+    </div>
+    <div class="coming-soon-box">
+      ${gIcon('battle/lord_vip.webp', 'lg')}
+      <div style="flex:1;min-width:0">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px">
+          <b class="inline-token" style="font-size:.82rem">${gIcon('resources/ancient_rune.webp', 'sm')} Облики и ауры Лорда</b>
+          <span class="soon-badge">Скоро</span>
+        </div>
+        <div class="muted">Уникальные образы, анимированные рамки и следы стихий за сезонные достижения.</div>
+      </div>
+    </div>`;
+}
+
+function renderHeroProfile() {
+  const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
+  return `
+    <div class="panel" style="display:flex;align-items:center;gap:10px">
+      <div class="lord-ava lframe-${fr.id}" style="width:52px;height:52px">${img(av.file, av.el, av.cls)}</div>
+      <div style="flex:1;min-width:0">
+        <div class="inline-token" style="font-weight:800;font-size:.94rem">${gIcon('resources/lord_crown.webp', 'sm')} ${lordDisplayName()}</div>
+        <div class="muted">${ttl.name} · Мощь Лорда: <b style="color:#e2e8f0">${fmt(lordPower())}</b></div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0;flex-shrink:0" onclick="setHeroSub('custom')">Вид ›</button>
+    </div>
+
+    <div class="panel">
+      <div class="b-head" style="margin-bottom:8px">
+        <span class="inline-token">${gIcon('battle/lord_rank.webp', 'sm')} Данные аккаунта</span>
+        <span class="muted">${isOfflineMode ? 'Оффлайн' : 'Синхронизирован'}</span>
+      </div>
+      <div class="profile-id-row">
+        <div class="profile-id-pill"><span class="muted">ID игрока</span><b>#${currentUserId || '—'}</b></div>
+        <div class="profile-id-pill"><span class="muted">Логин</span><b>${currentUser || 'Гость'}</b></div>
+      </div>
+      <div class="prof-stats">
+        <span class="inline-token">${gIcon('resources/lord_crown.webp', 'sm')} Уровень Лорда: <b>${state.player.level}</b></span>
+        <span class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Общая сила: <b>${fmt(lordPower() + squadPower())}</b></span>
+        <span class="inline-token">${gIcon('battle/campaign_waypoint.webp', 'sm')} Глава Похода: <b>${currentCampaignChapter() + 1} / 20</b></span>
+        <span class="inline-token">${gIcon('battle/star_upgrade.webp', 'sm')} Звёзд карт: <b>${totalCardStarsCount()}</b></span>
+        <span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} Побед в боях: <b>${state.stats.wins || 0}</b></span>
+        <span class="inline-token">${gIcon('battle/champion_cup.webp', 'sm')} Кубки Арены: <b>${state.trophies}</b></span>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="b-head" style="margin-bottom:8px"><span>Управление и настройки</span></div>
+      <div class="row">
+        <button type="button" class="btn btn-ghost" style="margin:0" onclick="logout()">Сменить аккаунт / Выйти</button>
+        <button type="button" class="btn btn-red" onclick="resetAll()">Сбросить прогресс</button>
+      </div>
+    </div>`;
 }
 
 /* ============ ЭКИПИРОВКА ЛОРДА (14 СЛОТОВ) ============ */
@@ -3083,13 +3304,14 @@ function render() {
     arena: renderArena,
     rifts: renderRifts,
     hero: renderHero,
-    training: renderHero,
-    army: renderHero,
+    training: renderCity,
+    army: renderCity,
     city: renderCity,
     inventory: renderInventory,
     clans: renderClans
   };
   $('view').innerHTML = rich((views[ui.tab] || renderCitadel)());
+  if (routeInitialized && !replay) saveRouteState();
 }
 
 /* ============ ПАТРУЛИРОВАНИЕ И АКТИВНЫЕ ШАХТЫ ============ */
@@ -3383,8 +3605,7 @@ async function boostMine(mineKey) {
 
 /* ============ ПРОФИЛЬ И КАСТОМИЗАЦИЯ ЛОРДА ============ */
 function openProfileModal() {
-  $('profileModal').hidden = false;
-  renderProfileModal();
+  go('hero', 'custom');
 }
 function closeProfileModal() {
   $('profileModal').hidden = true;
@@ -3396,20 +3617,20 @@ function saveLordName() {
   state.profile.lord_name = val;
   save(true);
   render();
-  renderProfileModal();
+  if (!$('profileModal').hidden) renderProfileModal();
   toast(`👑 Имя обновлено: ${val}`, 'prof_name');
 }
 function setLordAvatar(id) {
   state.profile.avatar_id = id;
   save(true);
   render();
-  renderProfileModal();
+  if (!$('profileModal').hidden) renderProfileModal();
 }
 function setLordFrame(id) {
   state.profile.frame_id = id;
   save(true);
   render();
-  renderProfileModal();
+  if (!$('profileModal').hidden) renderProfileModal();
 }
 function setLordTitle(id) {
   const t = LORD_TITLES.find(x => x.id === id);
@@ -3417,7 +3638,7 @@ function setLordTitle(id) {
   state.profile.title_id = id;
   save(true);
   render();
-  renderProfileModal();
+  if (!$('profileModal').hidden) renderProfileModal();
 }
 function totalCardStarsCount() {
   return Object.values(state.cards).reduce((sum, c) => sum + (c.stars || 0) + Math.max(0, (c.rank || 1) - 1) * 5, 0);
@@ -3579,6 +3800,7 @@ async function submitAuth(e) {
     }
     authToken = data.token;
     currentUser = data.username;
+    currentUserId = data.user_id || null;
     isOfflineMode = false;
     localStorage.setItem(TOKEN_KEY, authToken);
     syncServerTime(data.server_time_ms);
@@ -3593,8 +3815,9 @@ async function submitAuth(e) {
     $('authModal').hidden = true;
     authUi.busy = false;
     syncEnergy();
-    ui.tab = 'citadel';
-    ui.cardId = null;
+    restoreRouteState();
+    validateRouteWithState();
+    routeInitialized = true;
     render();
     toast(isReg ? `👑 Добро пожаловать, ${currentUser}!` : `👑 С возвращением, ${currentUser}!`, 'auth_ok');
   } catch (err) {
@@ -3609,6 +3832,9 @@ function logout(silent) {
   if (replay) closeBattle(true);
   authToken = '';
   currentUser = null;
+  currentUserId = null;
+  routeInitialized = false;
+  try { sessionStorage.removeItem(ROUTE_KEY); } catch (e) { }
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(SAVE_KEY);
   localStorage.removeItem('elven_legacy_v2');
@@ -3640,6 +3866,7 @@ async function bootGame() {
     }
     const data = await res.json();
     currentUser = data.username;
+    currentUserId = data.user_id || null;
     isOfflineMode = false;
     syncServerTime(data.server_time_ms);
     state = data.save_json ? normalizeSaveObj(data.save_json) : defaultState();
@@ -3651,11 +3878,17 @@ async function bootGame() {
     else fetchMines();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
+    restoreRouteState();
+    validateRouteWithState();
+    routeInitialized = true;
     render();
   } catch (e) {
     isOfflineMode = true;
     state = loadState();
     syncEnergy();
+    restoreRouteState();
+    validateRouteWithState();
+    routeInitialized = true;
     render();
     toast('Оффлайн-режим: нет связи с сервером (повтор через 5с)', 'offline');
     setTimeout(() => { if (isOfflineMode && authToken) bootGame(); }, 5000);
@@ -3673,6 +3906,16 @@ if (typeof window !== 'undefined') {
 }
 
 if (typeof document !== 'undefined' && $('hud')) {
+  restoreRouteState();
+  window.addEventListener('hashchange', () => {
+    if (window.location.hash && window.location.hash.length > 1) {
+      const parts = window.location.hash.slice(1).split('/');
+      if (applyRouteParts(parts[0], parts[1], parts[2])) {
+        validateRouteWithState();
+        render();
+      }
+    }
+  });
   bootGame();
   setInterval(() => {
     if (!state || !$('authModal').hidden) return;

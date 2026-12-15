@@ -843,6 +843,7 @@ async def register(payload: RegisterPayload):
 
     return {
         "token": token,
+        "user_id": user_id,
         "username": username,
         "lord_level": lord_lvl,
         "total_power": total_power,
@@ -876,6 +877,7 @@ async def login(payload: LoginPayload):
 
     return {
         "token": token,
+        "user_id": user["id"],
         "username": user["username"],
         "lord_level": user["lord_level"],
         "total_power": user["total_power"],
@@ -896,6 +898,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
     return {
+        "user_id": user["id"],
         "username": user["username"],
         "lord_level": user["lord_level"],
         "total_power": user["total_power"],

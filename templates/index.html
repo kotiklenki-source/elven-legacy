@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#090b10">
 <title>Elven Legacy: Rift Awakening</title>
-<link rel="stylesheet" href="/static/css/style.css?v=36">
+<link rel="stylesheet" href="/static/css/style.css?v=37">
 </head>
 <body>
 <header id="hud"></header>
@@ -28,7 +28,10 @@
 </section>
 
 <main id="view"></main>
-<nav class="nav-bar" id="nav"></nav>
+<div class="bottom-dock">
+  <div class="bottom-hud" id="bottomHud" aria-hidden="true"></div>
+  <nav class="nav-bar" id="nav"></nav>
+</div>
 <div class="chest-modal" id="chestModal" hidden>
   <div class="chest-box" id="chestBox"></div>
 </div>
@@ -43,7 +46,7 @@
 {% include "partials/patrol_modal.html" %}
 <div id="toasts"></div>
 
-<script src="/static/js/data.js?v=35"></script>
-<script src="/static/js/game.js?v=35"></script>
+<script src="/static/js/data.js?v=37"></script>
+<script src="/static/js/game.js?v=37"></script>
 </body>
 </html>

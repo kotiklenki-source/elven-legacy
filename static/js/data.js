@@ -201,7 +201,7 @@ const ARENA_NAMES = ['Лиандрил', 'Тиранел', 'Ашвен', 'Мор
 /* Нижняя панель: ровно 4 крупные вкладки */
 const NAV = [
   { id: 'citadel', icon: 'battle/bld_castle.webp',  label: 'Главная' },
-  { id: 'hero',    icon: 'resources/lord_crown.webp', label: 'Герой и Армия' },
+  { id: 'hero',    icon: 'resources/lord_crown.webp', label: 'Герой' },
   { id: 'city',    icon: 'battle/bld_market.webp',  label: 'Город' },
   { id: 'clans',   icon: 'resources/guild_badge.webp', label: 'Кланы' }
 ];
