@@ -268,7 +268,7 @@ function spendEnergy(n) {
   return true;
 }
 
-/* ============ COMBO-ТОСТЫ (группировка x2/x5/x10, макс. 2 одновременно, таймер 2с) ============ */
+/* ============ COMBO-ТОСТЫ (группировка x2/x5/x10, макс. 3 одновременно, таймер 2с) ============ */
 const activeToasts = [];
 function toast(msg, key, steps) {
   const k = key || msg;
@@ -288,7 +288,7 @@ function toast(msg, key, steps) {
     return;
   }
 
-  while (activeToasts.length >= 2) {
+  while (activeToasts.length >= 3) {
     removeToast(activeToasts[0]);
   }
 

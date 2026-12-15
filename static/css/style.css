@@ -228,9 +228,9 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .result.win { background: rgba(16,185,129,.14); border: 1px solid #166534; }
 .result.lose { background: rgba(239,68,68,.12); border: 1px solid #7f1d1d; }
 
-/* ===== Combo-тосты (макс. 2 на экране, бейдж x2/x5/x10) ===== */
-#toasts { position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%); z-index: 300; display: flex; flex-direction: column; gap: 5px; width: calc(100% - 20px); max-width: 420px; pointer-events: none; }
-.toast { background: rgba(13,20,33,.96); border: 1px solid #38bdf866; box-shadow: 0 6px 20px rgba(0,0,0,.6); border-radius: 10px; padding: 8px 12px; font-size: .77rem; text-align: center; font-weight: 600; transition: transform .12s; }
+/* ===== Combo-тосты (сверху по центру, макс. 3 на экране, бейдж x2/x5/x10) ===== */
+#toasts { position: fixed; top: calc(10px + env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); z-index: 300; display: flex; flex-direction: column; align-items: center; gap: 6px; width: calc(100% - 20px); max-width: 392px; pointer-events: none; box-sizing: border-box; }
+.toast { width: 100%; max-width: 100%; box-sizing: border-box; background: rgba(13,20,33,.96); border: 1px solid #38bdf866; box-shadow: 0 6px 20px rgba(0,0,0,.6); border-radius: 10px; padding: 8px 12px; font-size: .77rem; text-align: center; font-weight: 600; transition: transform .12s; word-wrap: break-word; overflow-wrap: anywhere; pointer-events: none; }
 .toast.pop { transform: scale(1.04); border-color: var(--gold); }
 .combo-badge { display: inline-block; background: var(--gold); color: #1c1203; font-weight: 800; font-size: .7rem; padding: 1px 6px; border-radius: 999px; margin-left: 5px; vertical-align: middle; }
 
