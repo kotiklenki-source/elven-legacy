@@ -219,12 +219,13 @@ const TRAINING_STATS = [
   { key: 'crit',    icon: '💎', name: 'Дар Древних (Крит)',     cap: MAX_CRIT_TRAINING, baseGold: 182, stepGold: 65, desc: 'Лорд: +0.2% Крита и +1% К.урона · Армия: +0.35% Крита и +1.5% К.урона (каждый 5-й ур. ×2 К.урон)' }
 ];
 
+const LORD_TALENT_MAX_LVL = 20;
 const LORD_TALENT_NODES = [
-  { key: 'resilience', icon: 'battle/shield_defense.webp',   name: 'Стойкость',      maxRank: 5, desc: '+4% Стойкости Лорду и +2% Армии за ур. (антикрит)' },
-  { key: 'armor',      icon: 'battle/defense.webp',          name: 'Стальной щит',   maxRank: 5, desc: '+12 Брони Лорду и +5 Брони Армии за ур.' },
-  { key: 'armor_pen',  icon: 'talents/effect_armor_break.webp', name: 'Пробитие брони', maxRank: 5, desc: '+5% Пробития брони Лорду и +3% Армии за ур.' },
-  { key: 'crit_dmg',   icon: 'battle/crit_spark.webp',       name: 'Крит. урон',     maxRank: 5, desc: '+12% Крит. урона Лорду и +8% Армии за ур.' },
-  { key: 'army_boost', icon: 'battle/war_banner.webp',       name: 'Усиление Армии', maxRank: 5, desc: '+6% HP и +6% Атаки всем воинам отряда за ур.' }
+  { key: 'resilience', icon: 'battle/shield_defense.webp',      name: 'Стойкость',      maxRank: LORD_TALENT_MAX_LVL, desc: '+2% Стойкости Лорду и +1% Армии за ур. (антикрит)' },
+  { key: 'armor',      icon: 'battle/defense.webp',             name: 'Стальной щит',   maxRank: LORD_TALENT_MAX_LVL, desc: '+8 Брони Лорду и +4 Брони Армии за ур.' },
+  { key: 'armor_pen',  icon: 'talents/effect_armor_break.webp', name: 'Пробитие брони', maxRank: LORD_TALENT_MAX_LVL, desc: '+2.5% Пробития брони Лорду и +1.5% Армии за ур.' },
+  { key: 'crit_dmg',   icon: 'battle/crit_spark.webp',          name: 'Крит. урон',     maxRank: LORD_TALENT_MAX_LVL, desc: '+6% Крит. урона Лорду и +3% Армии за ур.' },
+  { key: 'army_boost', icon: 'battle/war_banner.webp',          name: 'Усиление Армии', maxRank: LORD_TALENT_MAX_LVL, desc: '+3% HP и +3% Атаки всем воинам отряда за ур.' }
 ];
 
 /* Кланы */

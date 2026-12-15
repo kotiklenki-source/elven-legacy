@@ -6,7 +6,7 @@ import random
 import secrets
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -142,6 +142,35 @@ def init_db() -> None:
                 last_claim_ts INTEGER NOT NULL,
                 boost_until_ts INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(user_id, mine_key),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        mcols = {r["name"] for r in conn.execute("PRAGMA table_info(user_mines)").fetchall()}
+        migrated_mines = False
+        if "rate_level" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN rate_level INTEGER NOT NULL DEFAULT 1")
+            migrated_mines = True
+        if "cart_level" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN cart_level INTEGER NOT NULL DEFAULT 1")
+            migrated_mines = True
+        if "mine_start_ts" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN mine_start_ts INTEGER NOT NULL DEFAULT 0")
+        if "mine_end_ts" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN mine_end_ts INTEGER NOT NULL DEFAULT 0")
+        if "boost_mult" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN boost_mult INTEGER NOT NULL DEFAULT 1")
+            conn.execute("UPDATE user_mines SET boost_mult = 2 WHERE boost_until_ts > 0")
+        if "stored_amount" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN stored_amount REAL NOT NULL DEFAULT 0")
+        if migrated_mines:
+            conn.execute("UPDATE user_mines SET rate_level = level, cart_level = level WHERE level > 1")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_dig_state (
+                user_id INTEGER PRIMARY KEY,
+                dig_date TEXT NOT NULL DEFAULT '',
+                digs_used INTEGER NOT NULL DEFAULT 0,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
             """
@@ -590,8 +619,14 @@ class AlchemyCraftPayload(BaseModel):
     potion_key: str
 
 MINE_MAX_LEVEL = 35
+MINE_SHIFT_BASE_MS = 4 * 3600 * 1000
+MINE_SHIFT_EXTEND_MS = 4 * 3600 * 1000
+MINE_SHIFT_MAX_MS = 12 * 3600 * 1000
+MINE_EXTEND_GEM_COST = 10
 MINE_BOOST_ENERGY_COST = 15
+MINE_BOOST3_GEM_COST = 15
 MINE_BOOST_DURATION_MS = 2 * 3600 * 1000
+MINE_DIG_DAILY_MAX = 5
 MINE_DEFS = [
     {"key": "gold_mine",   "name": "Золотой прииск",    "emoji": "🪙", "res": "gold", "res_label": "Золото",       "base_hr": 160.0, "per_lvl_hr": 55.0, "req_ch": 0, "req_lvl": 1},
     {"key": "iron_mine",   "name": "Железная жила",     "emoji": "⛏️", "res": "ore",  "res_label": "Железная руда","base_hr": 4.0,   "per_lvl_hr": 1.6,  "req_ch": 0, "req_lvl": 1},
@@ -601,8 +636,23 @@ MINE_DEFS = [
 MINE_DEF_MAP = {m["key"]: m for m in MINE_DEFS}
 
 
+def get_server_day(now_dt: Optional[datetime] = None) -> str:
+    dt = now_dt or datetime.now(timezone.utc)
+    return (dt - timedelta(hours=4)).strftime("%Y-%m-%d")
+
+
 class MineActionPayload(BaseModel):
     mine_key: str = "all"
+
+
+class MineUpgradePayload(BaseModel):
+    mine_key: str
+    upgrade_type: str = "rate"
+
+
+class MineBoostPayload(BaseModel):
+    mine_key: str
+    mult: int = 2
 
 
 STAGES_PER_CHAPTER = 11
@@ -705,17 +755,22 @@ def sync_energy_state(save_obj: Optional[dict[str, Any]], user_lord_lvl: int, no
     }
 
 
+LORD_TALENT_MAX_LVL = 20
 LORD_TALENT_NODES = [
-    {"key": "resilience", "name": "Стойкость",      "max_rank": 5},
-    {"key": "armor",      "name": "Стальной щит",   "max_rank": 5},
-    {"key": "armor_pen",  "name": "Пробитие брони", "max_rank": 5},
-    {"key": "crit_dmg",   "name": "Крит. урон",     "max_rank": 5},
-    {"key": "army_boost", "name": "Усиление Армии", "max_rank": 5},
+    {"key": "resilience", "name": "Стойкость",      "max_rank": LORD_TALENT_MAX_LVL},
+    {"key": "armor",      "name": "Стальной щит",   "max_rank": LORD_TALENT_MAX_LVL},
+    {"key": "armor_pen",  "name": "Пробитие брони", "max_rank": LORD_TALENT_MAX_LVL},
+    {"key": "crit_dmg",   "name": "Крит. урон",     "max_rank": LORD_TALENT_MAX_LVL},
+    {"key": "army_boost", "name": "Усиление Армии", "max_rank": LORD_TALENT_MAX_LVL},
 ]
 LORD_TALENT_MAP = {n["key"]: n for n in LORD_TALENT_NODES}
 
 
-class TalentAllocatePayload(BaseModel):
+def talent_upgrade_cost(cur_lvl: int) -> int:
+    return int(round(80 * (1.35 ** max(0, int(cur_lvl))) / 5.0)) * 5
+
+
+class TalentUpgradePayload(BaseModel):
     node_key: str
 
 
@@ -727,7 +782,7 @@ def get_lord_talents_payload(
 ) -> dict[str, Any]:
     lord_lvl = max(1, int(((save_obj or {}).get("player") or {}).get("level") or user_lord_lvl or 1))
     row = conn.execute(
-        "SELECT talents_json, reset_count FROM lord_talents WHERE user_id = ?", (user_id,)
+        "SELECT talents_json FROM lord_talents WHERE user_id = ?", (user_id,)
     ).fetchone()
     now_iso = utc_now_iso()
     if row is None:
@@ -735,48 +790,46 @@ def get_lord_talents_payload(
         if isinstance(save_obj, dict) and isinstance(save_obj.get("lord_talents"), dict):
             for k, v in save_obj["lord_talents"].items():
                 if k in LORD_TALENT_MAP:
-                    init_ranks[k] = max(0, min(LORD_TALENT_MAP[k]["max_rank"], int(v or 0)))
+                    init_ranks[k] = max(0, min(LORD_TALENT_MAX_LVL, int(v or 0)))
         conn.execute(
             "INSERT INTO lord_talents (user_id, talents_json, reset_count, updated_at) VALUES (?, ?, 0, ?)",
             (user_id, json.dumps(init_ranks), now_iso),
         )
         ranks_raw = init_ranks
-        reset_count = 0
     else:
         try:
             ranks_raw = json.loads(row["talents_json"] or "{}")
         except Exception:
             ranks_raw = {}
-        reset_count = int(row["reset_count"] or 0)
 
     ranks = {
-        n["key"]: max(0, min(n["max_rank"], int(ranks_raw.get(n["key"]) or 0)))
+        n["key"]: max(0, min(LORD_TALENT_MAX_LVL, int(ranks_raw.get(n["key"]) or 0)))
         for n in LORD_TALENT_NODES
     }
-    total_points = lord_lvl // 5
-    spent = sum(ranks.values())
-    available = max(0, total_points - spent)
-    reset_cost_gems = 0 if reset_count == 0 else min(100, 15 + (reset_count - 1) * 10)
+    talent_cap = min(LORD_TALENT_MAX_LVL, max(1, lord_lvl // 5))
+    next_limit_lvl = ((talent_cap + 1) * 5) if talent_cap < LORD_TALENT_MAX_LVL else None
+    costs = {
+        n["key"]: (talent_upgrade_cost(ranks[n["key"]]) if ranks[n["key"]] < LORD_TALENT_MAX_LVL else 0)
+        for n in LORD_TALENT_NODES
+    }
     bonuses = {
-        "resilience_lord": round(ranks["resilience"] * 0.04, 4),
-        "resilience_army": round(ranks["resilience"] * 0.02, 4),
-        "armor_lord": ranks["armor"] * 12,
-        "armor_army": ranks["armor"] * 5,
-        "armor_pen_lord": round(ranks["armor_pen"] * 0.05, 4),
-        "armor_pen_army": round(ranks["armor_pen"] * 0.03, 4),
-        "crit_dmg_lord": round(ranks["crit_dmg"] * 0.12, 4),
-        "crit_dmg_army": round(ranks["crit_dmg"] * 0.08, 4),
-        "army_hp_pct": round(ranks["army_boost"] * 0.06, 4),
-        "army_atk_pct": round(ranks["army_boost"] * 0.06, 4),
+        "resilience_lord": round(ranks["resilience"] * 0.02, 4),
+        "resilience_army": round(ranks["resilience"] * 0.01, 4),
+        "armor_lord": ranks["armor"] * 8,
+        "armor_army": ranks["armor"] * 4,
+        "armor_pen_lord": round(ranks["armor_pen"] * 0.025, 4),
+        "armor_pen_army": round(ranks["armor_pen"] * 0.015, 4),
+        "crit_dmg_lord": round(ranks["crit_dmg"] * 0.06, 4),
+        "crit_dmg_army": round(ranks["crit_dmg"] * 0.03, 4),
+        "army_hp_pct": round(ranks["army_boost"] * 0.03, 4),
+        "army_atk_pct": round(ranks["army_boost"] * 0.03, 4),
     }
     return {
         "ranks": ranks,
-        "total_points": total_points,
-        "spent": spent,
-        "available": available,
-        "reset_count": reset_count,
-        "reset_cost_gems": reset_cost_gems,
-        "next_point_lvl": (total_points + 1) * 5,
+        "max_level": LORD_TALENT_MAX_LVL,
+        "talent_cap": talent_cap,
+        "next_limit_lvl": next_limit_lvl,
+        "costs": costs,
         "bonuses": bonuses,
     }
 
@@ -939,44 +992,109 @@ def ensure_user_mines(conn: sqlite3.Connection, user_id: int, now_ms: int) -> No
     for m in MINE_DEFS:
         if m["key"] not in existing:
             conn.execute(
-                "INSERT INTO user_mines (user_id, mine_key, level, last_claim_ts, boost_until_ts) VALUES (?, ?, 1, ?, 0)",
+                """
+                INSERT INTO user_mines
+                (user_id, mine_key, level, rate_level, cart_level, last_claim_ts, boost_until_ts, boost_mult, mine_start_ts, mine_end_ts, stored_amount)
+                VALUES (?, ?, 1, 1, 1, ?, 0, 1, 0, 0, 0)
+                """,
                 (user_id, m["key"], now_ms),
             )
 
 
-def mine_upgrade_cost(mdef: dict[str, Any], lvl: int) -> dict[str, int]:
-    gold = 220 + lvl * 140 + (lvl * lvl) * 20
+def ensure_dig_state(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row:
+    srv_day = get_server_day()
+    row = conn.execute("SELECT * FROM user_dig_state WHERE user_id = ?", (user_id,)).fetchone()
+    if not row:
+        conn.execute(
+            "INSERT INTO user_dig_state (user_id, dig_date, digs_used) VALUES (?, ?, 0)",
+            (user_id, srv_day),
+        )
+        row = conn.execute("SELECT * FROM user_dig_state WHERE user_id = ?", (user_id,)).fetchone()
+    elif row["dig_date"] != srv_day:
+        conn.execute(
+            "UPDATE user_dig_state SET dig_date = ?, digs_used = 0 WHERE user_id = ?",
+            (srv_day, user_id),
+        )
+        row = conn.execute("SELECT * FROM user_dig_state WHERE user_id = ?", (user_id,)).fetchone()
+    return row
+
+
+def mine_upgrade_cost(mdef: dict[str, Any], lvl: int, upgrade_type: str = "rate") -> dict[str, int]:
+    base_gold = 220 if upgrade_type == "rate" else 180
+    step_gold = 140 if upgrade_type == "rate" else 115
+    quad_gold = 20 if upgrade_type == "rate" else 16
+    gold = base_gold + lvl * step_gold + (lvl * lvl) * quad_gold
     if mdef["key"] == "timber_camp":
         return {"gold": gold, "ore": 4 + lvl * 3, "wood": 0}
     return {"gold": gold, "wood": 40 + lvl * 25, "ore": 0}
 
 
+def _calc_mine_live_acc(row: sqlite3.Row, mdef: dict[str, Any], rate_hr: float, cap_amount: int, now_ms: int) -> tuple[float, int, int]:
+    last_ts = int(row["last_claim_ts"] or 0)
+    start_ts = int(row["mine_start_ts"] or 0) if "mine_start_ts" in row.keys() else 0
+    end_ts = int(row["mine_end_ts"] or 0) if "mine_end_ts" in row.keys() else 0
+    stored = float(row["stored_amount"] or 0.0) if "stored_amount" in row.keys() else 0.0
+    boost_until = int(row["boost_until_ts"] or 0)
+    b_mult_raw = int(row["boost_mult"] or 1) if "boost_mult" in row.keys() else 1
+
+    eff_hours = 0.0
+    if start_ts > 0 and end_ts > start_ts:
+        prod_start = max(last_ts, start_ts)
+        prod_end = min(now_ms, end_ts)
+        if prod_end > prod_start:
+            base_ms = prod_end - prod_start
+            boost_ms = max(0, min(prod_end, boost_until) - prod_start) if (b_mult_raw > 1 and boost_until > prod_start) else 0
+            extra_mul = max(0, b_mult_raw - 1)
+            eff_hours = (base_ms + boost_ms * extra_mul) / 3600000.0
+
+    raw_acc = min(float(cap_amount), stored + rate_hr * eff_hours)
+    accumulated = min(cap_amount, int(raw_acc))
+    bonus_ingots = 0
+    if mdef["key"] == "gem_quarry" and raw_acc > 0:
+        bonus_ingots = min(3, int((raw_acc / max(0.1, rate_hr)) // 4))
+    return raw_acc, accumulated, bonus_ingots
+
+
+def _materialize_mine(conn: sqlite3.Connection, row: sqlite3.Row, user_id: int, now_ms: int) -> None:
+    mdef = MINE_DEF_MAP[row["mine_key"]]
+    rate_lvl = int(row["rate_level"]) if "rate_level" in row.keys() else int(row["level"])
+    cart_lvl = int(row["cart_level"]) if "cart_level" in row.keys() else int(row["level"])
+    rate_hr = round(mdef["base_hr"] + (rate_lvl - 1) * mdef["per_lvl_hr"], 2)
+    cap_hours = round(4.0 + (cart_lvl - 1) * 0.6, 2)
+    cap_amount = max(1, int(round(rate_hr * cap_hours)))
+    raw_acc, _, _ = _calc_mine_live_acc(row, mdef, rate_hr, cap_amount, now_ms)
+    conn.execute(
+        "UPDATE user_mines SET stored_amount = ?, last_claim_ts = ? WHERE user_id = ? AND mine_key = ?",
+        (raw_acc, now_ms, user_id, row["mine_key"]),
+    )
+
+
 def serialize_mine(row: sqlite3.Row, lord_lvl: int, chapters: int, now_ms: int) -> dict[str, Any]:
     mdef = MINE_DEF_MAP[row["mine_key"]]
-    lvl = int(row["level"])
+    rate_lvl = int(row["rate_level"]) if "rate_level" in row.keys() else int(row["level"])
+    cart_lvl = int(row["cart_level"]) if "cart_level" in row.keys() else int(row["level"])
     unlocked = (chapters >= mdef["req_ch"]) or (lord_lvl >= mdef["req_lvl"])
-    rate_hr = round(mdef["base_hr"] + (lvl - 1) * mdef["per_lvl_hr"], 2)
-    cap_hours = 8.0 + (lvl - 1) * 0.5
+    rate_hr = round(mdef["base_hr"] + (rate_lvl - 1) * mdef["per_lvl_hr"], 2)
+    cap_hours = round(4.0 + (cart_lvl - 1) * 0.6, 2)
     cap_amount = max(1, int(round(rate_hr * cap_hours)))
 
-    last_ts = int(row["last_claim_ts"])
+    start_ts = int(row["mine_start_ts"] or 0) if "mine_start_ts" in row.keys() else 0
+    end_ts = int(row["mine_end_ts"] or 0) if "mine_end_ts" in row.keys() else 0
+    is_running = unlocked and end_ts > 0 and now_ms < end_ts
+    shift_rem_sec = max(0, int(math.ceil((end_ts - now_ms) / 1000.0))) if is_running else 0
+    shift_total_sec = max(1, int(round((end_ts - start_ts) / 1000.0))) if is_running else int(MINE_SHIFT_BASE_MS // 1000)
+    can_extend = is_running and (end_ts - now_ms) <= (MINE_SHIFT_MAX_MS - MINE_SHIFT_EXTEND_MS)
+
     boost_until = int(row["boost_until_ts"] or 0)
-    boost_active = boost_until > now_ms
+    b_mult_raw = int(row["boost_mult"] or 1) if "boost_mult" in row.keys() else 1
+    boost_active = boost_until > now_ms and b_mult_raw > 1
+    boost_mult = b_mult_raw if boost_active else 1
 
     if not unlocked:
-        accumulated = 0
-        fill_pct = 0
+        raw_acc, accumulated, bonus_ingots, fill_pct = 0.0, 0, 0, 0
     else:
-        total_ms = max(0, now_ms - last_ts)
-        boost_ms = max(0, min(now_ms, boost_until) - last_ts) if boost_until > last_ts else 0
-        eff_hours = (total_ms + boost_ms) / 3600000.0
-        accumulated = min(cap_amount, int(rate_hr * eff_hours))
+        raw_acc, accumulated, bonus_ingots = _calc_mine_live_acc(row, mdef, rate_hr, cap_amount, now_ms)
         fill_pct = min(100, int(round((accumulated / cap_amount) * 100))) if cap_amount > 0 else 0
-
-    bonus_ingots = 0
-    if unlocked and mdef["key"] == "gem_quarry":
-        eff_h_raw = (max(0, now_ms - last_ts) + (max(0, min(now_ms, boost_until) - last_ts) if boost_until > last_ts else 0)) / 3600000.0
-        bonus_ingots = min(3, int(eff_h_raw // 4))
 
     return {
         "mine_key": mdef["key"],
@@ -984,7 +1102,8 @@ def serialize_mine(row: sqlite3.Row, lord_lvl: int, chapters: int, now_ms: int) 
         "emoji": mdef["emoji"],
         "res": mdef["res"],
         "res_label": mdef["res_label"],
-        "level": lvl,
+        "rate_level": rate_lvl,
+        "cart_level": cart_lvl,
         "max_level": MINE_MAX_LEVEL,
         "unlocked": unlocked,
         "req_ch": mdef["req_ch"],
@@ -992,20 +1111,30 @@ def serialize_mine(row: sqlite3.Row, lord_lvl: int, chapters: int, now_ms: int) 
         "rate_hr": rate_hr,
         "cap_hours": cap_hours,
         "cap_amount": cap_amount,
+        "stored_amount": round(float(row["stored_amount"] or 0.0), 4),
         "accumulated": accumulated,
         "bonus_ingots": bonus_ingots,
         "fill_pct": fill_pct,
-        "last_claim_ts": last_ts,
+        "is_running": is_running,
+        "can_extend": can_extend,
+        "mine_start_ts": start_ts,
+        "mine_end_ts": end_ts,
+        "shift_rem_sec": shift_rem_sec,
+        "shift_total_sec": shift_total_sec,
+        "last_claim_ts": int(row["last_claim_ts"] or 0),
         "boost_until_ts": boost_until,
         "boost_active": boost_active,
-        "boost_left_sec": max(0, (boost_until - now_ms) // 1000) if boost_active else 0,
-        "upgrade_cost": mine_upgrade_cost(mdef, lvl) if lvl < MINE_MAX_LEVEL else {"gold": 0, "wood": 0, "ore": 0},
+        "boost_mult": boost_mult,
+        "boost_left_sec": max(0, int(math.ceil((boost_until - now_ms) / 1000.0))) if boost_active else 0,
+        "rate_upgrade_cost": mine_upgrade_cost(mdef, rate_lvl, "rate") if rate_lvl < MINE_MAX_LEVEL else {"gold": 0, "wood": 0, "ore": 0},
+        "cart_upgrade_cost": mine_upgrade_cost(mdef, cart_lvl, "cart") if cart_lvl < MINE_MAX_LEVEL else {"gold": 0, "wood": 0, "ore": 0},
     }
 
 
 def get_mines_payload(conn: sqlite3.Connection, user_id: int, save_obj: Optional[dict[str, Any]], user_lord_lvl: int = 1) -> dict[str, Any]:
     now_ms = utc_now_ms()
     ensure_user_mines(conn, user_id, now_ms)
+    dig_row = ensure_dig_state(conn, user_id)
     lord_lvl, chapters = _progress_from_save(save_obj, user_lord_lvl)
     rows = conn.execute("SELECT * FROM user_mines WHERE user_id = ?", (user_id,)).fetchall()
     by_key = {r["mine_key"]: r for r in rows}
@@ -1013,11 +1142,22 @@ def get_mines_payload(conn: sqlite3.Connection, user_id: int, save_obj: Optional
     unlocked_mines = [m for m in mines if m["unlocked"]]
     avg_fill = int(round(sum(m["fill_pct"] for m in unlocked_mines) / len(unlocked_mines))) if unlocked_mines else 0
     any_ready_20 = any(m["fill_pct"] >= 20 and m["accumulated"] > 0 for m in unlocked_mines)
+    any_idle = any(not m["is_running"] and m["accumulated"] < m["cap_amount"] for m in unlocked_mines)
+    digs_used = int(dig_row["digs_used"] or 0)
     return {
         "mines": mines,
+        "unlocked_count": len(unlocked_mines),
+        "active_count": sum(1 for m in unlocked_mines if m["is_running"]),
+        "any_idle": any_idle,
         "avg_fill_pct": avg_fill,
         "any_ready_20": any_ready_20,
         "boost_energy_cost": MINE_BOOST_ENERGY_COST,
+        "boost3_gem_cost": MINE_BOOST3_GEM_COST,
+        "extend_gem_cost": MINE_EXTEND_GEM_COST,
+        "dig_used": digs_used,
+        "dig_max": MINE_DIG_DAILY_MAX,
+        "dig_left": max(0, MINE_DIG_DAILY_MAX - digs_used),
+        "dig_day": dig_row["dig_date"],
         "server_time_ms": now_ms,
     }
 
@@ -1255,8 +1395,8 @@ async def api_get_talents(user: sqlite3.Row = Depends(get_current_user)):
     return t
 
 
-@app.post("/api/talents/allocate")
-async def api_allocate_talent(payload: TalentAllocatePayload, user: sqlite3.Row = Depends(get_current_user)):
+@app.post("/api/talents/upgrade")
+async def api_upgrade_talent(payload: TalentUpgradePayload, user: sqlite3.Row = Depends(get_current_user)):
     node = LORD_TALENT_MAP.get(payload.node_key)
     if not node:
         raise HTTPException(status_code=400, detail="Неизвестный талант")
@@ -1264,48 +1404,26 @@ async def api_allocate_talent(payload: TalentAllocatePayload, user: sqlite3.Row 
     save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
     with get_db() as conn:
         t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
-        if t["available"] < 1:
-            raise HTTPException(status_code=400, detail="Нет доступных очков талантов (1 очко каждые 5 ур. Лорда)")
-        cur_rank = t["ranks"][payload.node_key]
-        if cur_rank >= node["max_rank"]:
-            raise HTTPException(status_code=400, detail="Талант уже максимального уровня")
+        cur_lvl = t["ranks"][payload.node_key]
+        if cur_lvl >= LORD_TALENT_MAX_LVL:
+            raise HTTPException(status_code=400, detail="Достигнут максимальный уровень таланта (20)")
+        if cur_lvl >= t["talent_cap"]:
+            req_lvl = (cur_lvl + 1) * 5
+            raise HTTPException(status_code=400, detail=f"Нужен {req_lvl} уровень Лорда для следующего ранга")
+
+        cost = int(t["costs"][payload.node_key])
+        cur_gems = int(save_obj.get("gems") or 0)
+        if cur_gems < cost:
+            raise HTTPException(status_code=400, detail=f"Недостаточно самоцветов (нужно {cost})")
+
         new_ranks = dict(t["ranks"])
-        new_ranks[payload.node_key] = cur_rank + 1
+        new_ranks[payload.node_key] = cur_lvl + 1
+        save_obj["gems"] = cur_gems - cost
+        save_obj["lord_talents"] = new_ranks
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
         conn.execute(
             "UPDATE lord_talents SET talents_json = ?, updated_at = ? WHERE user_id = ?",
             (json.dumps(new_ranks), now_iso, user["id"]),
-        )
-        if isinstance(save_obj, dict) and save_obj:
-            save_obj["lord_talents"] = new_ranks
-            save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
-            conn.execute(
-                "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
-            )
-        new_t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
-        conn.commit()
-    return {"ok": True, "talents": new_t, "_rev": save_obj.get("_rev")}
-
-
-@app.post("/api/talents/reset")
-async def api_reset_talents(user: sqlite3.Row = Depends(get_current_user)):
-    now_iso = utc_now_iso()
-    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
-    with get_db() as conn:
-        t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
-        if t["spent"] <= 0:
-            raise HTTPException(status_code=400, detail="Нет распределённых талантов")
-        cost = int(t["reset_cost_gems"])
-        cur_gems = int(save_obj.get("gems") or 0)
-        if cost > 0 and cur_gems < cost:
-            raise HTTPException(status_code=400, detail=f"Недостаточно самоцветов (нужно {cost})")
-        if cost > 0:
-            save_obj["gems"] = cur_gems - cost
-        save_obj["lord_talents"] = {}
-        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
-        conn.execute(
-            "UPDATE lord_talents SET talents_json = '{}', reset_count = reset_count + 1, updated_at = ? WHERE user_id = ?",
-            (now_iso, user["id"]),
         )
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -1313,7 +1431,7 @@ async def api_reset_talents(user: sqlite3.Row = Depends(get_current_user)):
         )
         new_t = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
-    return {"ok": True, "talents": new_t, "gems": int(save_obj.get("gems") or 0), "_rev": save_obj.get("_rev")}
+    return {"ok": True, "talents": new_t, "gems": save_obj["gems"], "_rev": save_obj["_rev"]}
 
 
 @app.post("/api/claim-ad-reward")
@@ -1856,13 +1974,14 @@ async def claim_mines(payload: MineActionPayload, user: sqlite3.Row = Depends(ge
             gained[res_key] += int(m["accumulated"])
             gained["ingots"] += int(m["bonus_ingots"])
             conn.execute(
-                "UPDATE user_mines SET last_claim_ts = ? WHERE user_id = ? AND mine_key = ?",
+                "UPDATE user_mines SET stored_amount = 0, last_claim_ts = ? WHERE user_id = ? AND mine_key = ?",
                 (now_ms, user["id"], m["mine_key"]),
             )
 
         for rk, val in gained.items():
             if val > 0:
                 save_obj[rk] = int(save_obj.get(rk) or 0) + val
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
 
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -1879,12 +1998,44 @@ async def claim_mines(payload: MineActionPayload, user: sqlite3.Row = Depends(ge
         "wood": int(save_obj.get("wood") or 0),
         "gems": int(save_obj.get("gems") or 0),
         "ingots": int(save_obj.get("ingots") or 0),
+        "_rev": save_obj["_rev"],
         **new_mines,
     }
 
 
-@app.post("/api/mines/upgrade")
-async def upgrade_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+@app.post("/api/mines/start")
+async def start_mines(payload: MineActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.mine_key != "all" and payload.mine_key not in MINE_DEF_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестная шахта")
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+
+    with get_db() as conn:
+        mines_data = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        targets = [
+            m for m in mines_data["mines"]
+            if m["unlocked"] and (payload.mine_key == "all" or m["mine_key"] == payload.mine_key) and not m["is_running"] and m["accumulated"] < m["cap_amount"]
+        ]
+        if not targets:
+            raise HTTPException(status_code=400, detail="Все доступные шахты уже работают или вагонетка заполнена")
+
+        end_ms = now_ms + MINE_SHIFT_BASE_MS
+        for m in targets:
+            row = conn.execute("SELECT * FROM user_mines WHERE user_id = ? AND mine_key = ?", (user["id"], m["mine_key"])).fetchone()
+            if row:
+                _materialize_mine(conn, row, user["id"], now_ms)
+            conn.execute(
+                "UPDATE user_mines SET mine_start_ts = ?, mine_end_ts = ?, last_claim_ts = ? WHERE user_id = ? AND mine_key = ?",
+                (now_ms, end_ms, now_ms, user["id"], m["mine_key"]),
+            )
+        new_mines = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {"ok": True, "started_count": len(targets), **new_mines}
+
+
+@app.post("/api/mines/extend")
+async def extend_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get_current_user)):
     if payload.mine_key not in MINE_DEF_MAP:
         raise HTTPException(status_code=400, detail="Неизвестная шахта")
     now_iso = utc_now_iso()
@@ -1896,21 +2047,68 @@ async def upgrade_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(g
         m = next((x for x in mines_data["mines"] if x["mine_key"] == payload.mine_key), None)
         if not m or not m["unlocked"]:
             raise HTTPException(status_code=400, detail="Шахта ещё закрыта")
-        if m["level"] >= MINE_MAX_LEVEL:
-            raise HTTPException(status_code=400, detail="Достигнут максимальный уровень шахты")
+        if not m["is_running"]:
+            raise HTTPException(status_code=400, detail="Сначала запустите смену шахты")
+        if not m["can_extend"]:
+            raise HTTPException(status_code=400, detail="Смена уже продлена до максимума (12 ч)")
 
-        cost = m["upgrade_cost"]
+        cur_gems = int(save_obj.get("gems") or 0)
+        if cur_gems < MINE_EXTEND_GEM_COST:
+            raise HTTPException(status_code=400, detail=f"Недостаточно самоцветов (нужно {MINE_EXTEND_GEM_COST})")
+
+        save_obj["gems"] = cur_gems - MINE_EXTEND_GEM_COST
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        new_end = min(now_ms + MINE_SHIFT_MAX_MS, int(m["mine_end_ts"]) + MINE_SHIFT_EXTEND_MS)
+        conn.execute(
+            "UPDATE user_mines SET mine_end_ts = ? WHERE user_id = ? AND mine_key = ?",
+            (new_end, user["id"], payload.mine_key),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_mines = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {"ok": True, "gems": save_obj["gems"], "_rev": save_obj["_rev"], **new_mines}
+
+
+@app.post("/api/mines/upgrade")
+async def upgrade_mine(payload: MineUpgradePayload, user: sqlite3.Row = Depends(get_current_user)):
+    if payload.mine_key not in MINE_DEF_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестная шахта")
+    utype = "cart" if payload.upgrade_type == "cart" else "rate"
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+
+    with get_db() as conn:
+        mines_data = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        m = next((x for x in mines_data["mines"] if x["mine_key"] == payload.mine_key), None)
+        if not m or not m["unlocked"]:
+            raise HTTPException(status_code=400, detail="Шахта ещё закрыта")
+        cur_lvl = int(m["cart_level"] if utype == "cart" else m["rate_level"])
+        if cur_lvl >= MINE_MAX_LEVEL:
+            raise HTTPException(status_code=400, detail="Достигнут максимальный уровень")
+
+        cost = m["cart_upgrade_cost"] if utype == "cart" else m["rate_upgrade_cost"]
         cur_gold = int(save_obj.get("gold") or 0)
         cur_wood = int(save_obj.get("wood") or 0)
         cur_ore = int(save_obj.get("ore") or 0)
         if cur_gold < cost["gold"] or cur_wood < cost["wood"] or cur_ore < cost["ore"]:
-            raise HTTPException(status_code=400, detail="Недостаточно ресурсов для улучшения шахты")
+            raise HTTPException(status_code=400, detail="Недостаточно ресурсов для улучшения")
+
+        row = conn.execute("SELECT * FROM user_mines WHERE user_id = ? AND mine_key = ?", (user["id"], payload.mine_key)).fetchone()
+        if row:
+            _materialize_mine(conn, row, user["id"], now_ms)
 
         save_obj["gold"] = cur_gold - cost["gold"]
         save_obj["wood"] = cur_wood - cost["wood"]
         save_obj["ore"] = cur_ore - cost["ore"]
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        col = "cart_level" if utype == "cart" else "rate_level"
         conn.execute(
-            "UPDATE user_mines SET level = level + 1 WHERE user_id = ? AND mine_key = ?",
+            f"UPDATE user_mines SET {col} = {col} + 1 WHERE user_id = ? AND mine_key = ?",
             (user["id"], payload.mine_key),
         )
         conn.execute(
@@ -1922,17 +2120,20 @@ async def upgrade_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(g
 
     return {
         "ok": True,
+        "upgrade_type": utype,
         "gold": save_obj["gold"],
         "wood": save_obj["wood"],
         "ore": save_obj["ore"],
+        "_rev": save_obj["_rev"],
         **new_mines,
     }
 
 
 @app.post("/api/mines/boost")
-async def boost_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+async def boost_mine(payload: MineBoostPayload, user: sqlite3.Row = Depends(get_current_user)):
     if payload.mine_key not in MINE_DEF_MAP:
         raise HTTPException(status_code=400, detail="Неизвестная шахта")
+    mult = 3 if payload.mult == 3 else 2
     now_iso = utc_now_iso()
     now_ms = utc_now_ms()
     save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
@@ -1943,18 +2144,31 @@ async def boost_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get
         if not m or not m["unlocked"]:
             raise HTTPException(status_code=400, detail="Шахта ещё закрыта")
 
-        en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
-        cur_en = int(save_obj.get("energy") or 0)
-        if cur_en < MINE_BOOST_ENERGY_COST:
-            raise HTTPException(status_code=400, detail=f"Нужно {MINE_BOOST_ENERGY_COST} энергии")
+        row = conn.execute("SELECT * FROM user_mines WHERE user_id = ? AND mine_key = ?", (user["id"], payload.mine_key)).fetchone()
+        if row:
+            _materialize_mine(conn, row, user["id"], now_ms)
 
-        if cur_en >= en_meta["max_energy"]:
-            save_obj["energyTs"] = now_ms
-        save_obj["energy"] = cur_en - MINE_BOOST_ENERGY_COST
+        if mult == 3:
+            cur_gems = int(save_obj.get("gems") or 0)
+            if cur_gems < MINE_BOOST3_GEM_COST:
+                raise HTTPException(status_code=400, detail=f"Нужно {MINE_BOOST3_GEM_COST} самоцветов")
+            save_obj["gems"] = cur_gems - MINE_BOOST3_GEM_COST
+            new_mult = 3
+        else:
+            en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
+            cur_en = int(save_obj.get("energy") or 0)
+            if cur_en < MINE_BOOST_ENERGY_COST:
+                raise HTTPException(status_code=400, detail=f"Нужно {MINE_BOOST_ENERGY_COST} энергии")
+            if cur_en >= en_meta["max_energy"]:
+                save_obj["energyTs"] = now_ms
+            save_obj["energy"] = cur_en - MINE_BOOST_ENERGY_COST
+            new_mult = 3 if (m["boost_active"] and m["boost_mult"] >= 3) else 2
+
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
         new_until = max(now_ms, int(m["boost_until_ts"] or 0)) + MINE_BOOST_DURATION_MS
         conn.execute(
-            "UPDATE user_mines SET boost_until_ts = ? WHERE user_id = ? AND mine_key = ?",
-            (new_until, user["id"], payload.mine_key),
+            "UPDATE user_mines SET boost_until_ts = ?, boost_mult = ? WHERE user_id = ? AND mine_key = ?",
+            (new_until, new_mult, user["id"], payload.mine_key),
         )
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -1963,7 +2177,70 @@ async def boost_mine(payload: MineActionPayload, user: sqlite3.Row = Depends(get
         new_mines = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
 
-    return {"ok": True, "energy": save_obj["energy"], **new_mines}
+    return {
+        "ok": True,
+        "mult": new_mult,
+        "energy": int(save_obj.get("energy") or 0),
+        "gems": int(save_obj.get("gems") or 0),
+        "_rev": save_obj["_rev"],
+        **new_mines,
+    }
+
+
+@app.post("/api/mines/dig")
+async def dig_mines(user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    lord_lvl, chapters = _progress_from_save(save_obj, user["lord_level"])
+
+    with get_db() as conn:
+        dig_row = ensure_dig_state(conn, user["id"])
+        used = int(dig_row["digs_used"] or 0)
+        if used >= MINE_DIG_DAILY_MAX:
+            raise HTTPException(status_code=400, detail="Попытки копания на сегодня исчерпаны (сброс в 04:00 UTC)")
+
+        scale = 1.0 + lord_lvl * 0.08 + chapters * 0.12
+        gold_gain = int(round(random.randint(140, 240) * scale))
+        ore_gain = max(2, int(round(random.randint(3, 6) * (1 + chapters * 0.1))))
+        gems_gain = random.randint(3, 8) if random.random() < 0.55 else 0
+        ingots_gain = 1 if random.random() < 0.28 else 0
+        scrolls_gain = random.randint(2, 4) if random.random() < 0.30 else 0
+
+        save_obj["gold"] = int(save_obj.get("gold") or 0) + gold_gain
+        save_obj["ore"] = int(save_obj.get("ore") or 0) + ore_gain
+        save_obj["gems"] = int(save_obj.get("gems") or 0) + gems_gain
+        save_obj["ingots"] = int(save_obj.get("ingots") or 0) + ingots_gain
+        save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + scrolls_gain
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+
+        conn.execute(
+            "UPDATE user_dig_state SET digs_used = digs_used + 1 WHERE user_id = ?",
+            (user["id"],),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_mines = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+
+    return {
+        "ok": True,
+        "reward": {
+            "gold": gold_gain,
+            "ore": ore_gain,
+            "gems": gems_gain,
+            "ingots": ingots_gain,
+            "scrolls": scrolls_gain,
+        },
+        "gold": save_obj["gold"],
+        "ore": save_obj["ore"],
+        "gems": save_obj["gems"],
+        "ingots": save_obj["ingots"],
+        "scrolls": save_obj["scrolls"],
+        "_rev": save_obj["_rev"],
+        **new_mines,
+    }
 
 
 if __name__ == "__main__":

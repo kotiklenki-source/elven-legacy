@@ -39,7 +39,9 @@ let patrolData = null;
 let patrolBusy = false;
 let lastPatrolLoot = null;
 let minesData = null;
-let lordTalents = { ranks: {}, total_points: 0, spent: 0, available: 0, reset_count: 0, reset_cost_gems: 0, next_point_lvl: 5, bonuses: {} };
+let mineBusy = false;
+let lastDigLoot = null;
+let lordTalents = { max_level: 20, talent_cap: 1, next_limit_lvl: 10, ranks: {}, costs: {}, bonuses: {} };
 let talentBusy = false;
 const ui = {
   tab: 'citadel',
@@ -464,18 +466,18 @@ function lordTalentBonuses() {
   const r = (lordTalents && lordTalents.ranks && Object.keys(lordTalents.ranks).length)
     ? lordTalents.ranks
     : ((state && state.lord_talents) || {});
-  const rk = k => clamp(Number(r[k]) || 0, 0, 5);
+  const rk = k => clamp(Number(r[k]) || 0, 0, LORD_TALENT_MAX_LVL);
   return {
-    resilience_lord: rk('resilience') * 0.04,
-    resilience_army: rk('resilience') * 0.02,
-    armor_lord:      rk('armor') * 12,
-    armor_army:      rk('armor') * 5,
-    armor_pen_lord:  rk('armor_pen') * 0.05,
-    armor_pen_army:  rk('armor_pen') * 0.03,
-    crit_dmg_lord:   rk('crit_dmg') * 0.12,
-    crit_dmg_army:   rk('crit_dmg') * 0.08,
-    army_hp_pct:     rk('army_boost') * 0.06,
-    army_atk_pct:    rk('army_boost') * 0.06
+    resilience_lord: rk('resilience') * 0.02,
+    resilience_army: rk('resilience') * 0.01,
+    armor_lord:      rk('armor') * 8,
+    armor_army:      rk('armor') * 4,
+    armor_pen_lord:  rk('armor_pen') * 0.025,
+    armor_pen_army:  rk('armor_pen') * 0.015,
+    crit_dmg_lord:   rk('crit_dmg') * 0.06,
+    crit_dmg_army:   rk('crit_dmg') * 0.03,
+    army_hp_pct:     rk('army_boost') * 0.03,
+    army_atk_pct:    rk('army_boost') * 0.03
   };
 }
 
@@ -1216,7 +1218,7 @@ function saveRouteState() {
   }
 }
 function applyRouteParts(tab, sub, extra) {
-  const validTabs = ['citadel', 'campaign', 'mines', 'hunt', 'arena', 'rifts', 'hero', 'city', 'inventory', 'clans', 'training', 'army'];
+  const validTabs = ['citadel', 'campaign', 'patrol', 'mines', 'hunt', 'arena', 'rifts', 'hero', 'city', 'inventory', 'clans', 'training', 'army'];
   if (!validTabs.includes(tab)) return false;
   if (tab === 'army') { tab = 'city'; sub = 'army'; }
   if (tab === 'training') { tab = 'city'; sub = 'training'; }
@@ -1304,49 +1306,40 @@ async function fetchLordTalents() {
     }
   } catch (e) { }
 }
-async function allocateLordTalent(nodeKey) {
+async function upgradeLordTalent(nodeKey) {
   if (!authToken || talentBusy) return;
+  const lt = lordTalents || {};
+  const ranks = (lt.ranks && Object.keys(lt.ranks).length) ? lt.ranks : ((state && state.lord_talents) || {});
+  const curLvl = Number(ranks[nodeKey] || 0);
+  const maxLvl = Number(lt.max_level || LORD_TALENT_MAX_LVL);
+  const capLvl = Number(lt.talent_cap || Math.min(maxLvl, Math.max(1, Math.floor((state.player.level || 1) / 5))));
+  if (curLvl >= maxLvl) return toast(`Достигнут максимальный уровень (${maxLvl})`, 'tal_max');
+  if (curLvl >= capLvl) {
+    const reqLvl = (curLvl + 1) * 5;
+    return toast(`Нужен ${reqLvl} уровень Лорда`, 'tal_cap');
+  }
+  const cost = Number((lt.costs && lt.costs[nodeKey]) || (Math.round(80 * Math.pow(1.35, curLvl) / 5) * 5));
+  if ((state.gems || 0) < cost) return toast(`Недостаточно самоцветов (нужно ${cost})`, 'no_gems');
   talentBusy = true;
   render();
+  await flushSaveIfPending();
   try {
-    const res = await fetch('/api/talents/allocate', {
+    const res = await fetch('/api/talents/upgrade', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
       body: JSON.stringify({ node_key: nodeKey })
     });
     const data = await res.json();
     if (!res.ok) {
-      toast(data.detail || 'Не удалось вложить очко таланта', 'tal_err');
+      toast(data.detail || 'Не удалось улучшить талант', 'tal_err');
     } else {
       lordTalents = data.talents;
       state.lord_talents = Object.assign({}, lordTalents.ranks || {});
-      if (typeof data._rev === 'number') state._rev = data._rev;
-      try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-      const nd = LORD_TALENT_NODES.find(x => x.key === nodeKey);
-      toast(`${gIcon(nd ? nd.icon : 'talents/talent_point.webp', 'sm')} ${nd ? nd.name : nodeKey}: ранг ${lordTalents.ranks[nodeKey]}/${nd ? nd.maxRank : 5}`, 'tal_up_' + nodeKey, 1);
-    }
-  } catch (e) { toast('Ошибка связи с сервером', 'tal_net'); }
-  finally { talentBusy = false; render(); }
-}
-async function resetLordTalents() {
-  if (!authToken || talentBusy) return;
-  talentBusy = true;
-  render();
-  try {
-    const res = await fetch('/api/talents/reset', {
-      method: 'POST',
-      headers: { 'Authorization': 'Bearer ' + authToken }
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast(data.detail || 'Не удалось сбросить таланты', 'tal_err');
-    } else {
-      lordTalents = data.talents;
-      state.lord_talents = {};
       if (typeof data.gems === 'number') state.gems = data.gems;
       if (typeof data._rev === 'number') state._rev = data._rev;
       try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-      toast(`${gIcon('talents/reset_potion.webp', 'sm')} Таланты Лорда сброшены!`, 'tal_reset', 1);
+      const nd = LORD_TALENT_NODES.find(x => x.key === nodeKey);
+      toast(`${gIcon(nd ? nd.icon : 'talents/talent_point.webp', 'sm')} ${nd ? nd.name : nodeKey}: ур. ${lordTalents.ranks[nodeKey]}/${maxLvl}`, 'tal_up_' + nodeKey, 1);
     }
   } catch (e) { toast('Ошибка связи с сервером', 'tal_net'); }
   finally { talentBusy = false; render(); }
@@ -1728,7 +1721,7 @@ const pill = (icon, val, title, extraCls, border) =>
   `<div class="res-pill ${extraCls || ''}" title="${title}"${border ? ` style="border-color:${border}"` : ''}>${icon} <b>${fmt(val)}</b></div>`;
 
 function activeBottomTab() {
-  if (['citadel', 'campaign', 'mines', 'hunt', 'arena', 'rifts', 'inventory'].includes(ui.tab)) return 'citadel';
+  if (['citadel', 'campaign', 'patrol', 'mines', 'hunt', 'arena', 'rifts', 'inventory'].includes(ui.tab)) return 'citadel';
   if (['city', 'army', 'training'].includes(ui.tab)) return 'city';
   return ui.tab;
 }
@@ -1825,27 +1818,58 @@ function calcPatrolLive() {
   return { status: 'ready', remainingSec: 0, elapsedSec: totalSec, totalSec };
 }
 function calcMineLive(m) {
-  if (!m.unlocked) return { acc: 0, fillPct: 0, boostLeft: 0 };
+  if (!m.unlocked) {
+    return { active: false, shiftLeftSec: 0, shiftPct: 0, boostLeft: 0, boostMult: 1, acc: 0, fillPct: 0, canExtend: false, full: false };
+  }
   const now = serverNow();
-  const totalMs = Math.max(0, now - m.last_claim_ts);
-  const boostMs = (m.boost_until_ts > m.last_claim_ts) ? Math.max(0, Math.min(now, m.boost_until_ts) - m.last_claim_ts) : 0;
-  const effH = (totalMs + boostMs) / 3600000;
-  const acc = Math.min(m.cap_amount, Math.floor(m.rate_hr * effH));
-  const fillPct = m.cap_amount > 0 ? Math.min(100, Math.round((acc / m.cap_amount) * 100)) : 0;
-  const boostLeft = m.boost_until_ts > now ? Math.ceil((m.boost_until_ts - now) / 1000) : 0;
-  return { acc, fillPct, boostLeft };
+  const stored = Number(m.stored_amount || 0);
+  const startTs = Number(m.mine_start_ts || 0);
+  const endTs = Number(m.mine_end_ts || 0);
+  const active = startTs > 0 && endTs > now;
+  const shiftLeftSec = active ? Math.max(0, Math.ceil((endTs - now) / 1000)) : 0;
+  const shiftTotal = Math.max(1, endTs - startTs);
+  const shiftPct = active ? clamp(Math.round(((now - startTs) / shiftTotal) * 100), 0, 100) : 0;
+  const boostUntil = Number(m.boost_until_ts || 0);
+  const boostMult = (boostUntil > now && Number(m.boost_mult || 1) > 1) ? Number(m.boost_mult) : 1;
+  const boostLeft = boostUntil > now && boostMult > 1 ? Math.ceil((boostUntil - now) / 1000) : 0;
+
+  let liveGain = 0;
+  if (startTs > 0 && endTs > startTs) {
+    const lc = Math.max(Number(m.last_claim_ts || 0), startTs);
+    const tEnd = Math.min(now, endTs);
+    if (tEnd > lc) {
+      const totalH = (tEnd - lc) / 3600000;
+      const extraMult = Math.max(0, Number(m.boost_mult || 1) - 1);
+      const boostH = (extraMult > 0 && boostUntil > lc) ? Math.max(0, Math.min(tEnd, boostUntil) - lc) / 3600000 : 0;
+      liveGain = Number(m.rate_hr || 0) * (totalH + boostH * extraMult);
+    }
+  }
+  const cap = Number(m.cap_amount || 0);
+  const accRaw = stored + liveGain;
+  const acc = cap > 0 ? Math.min(cap, Math.floor(accRaw)) : Math.floor(accRaw);
+  const fillPct = cap > 0 ? Math.min(100, Math.round((acc / cap) * 100)) : 0;
+  const canExtend = active && (endTs - now) <= (8 * 3600000);
+  return { active, shiftLeftSec, shiftPct, boostLeft, boostMult, acc, fillPct, canExtend, full: cap > 0 && acc >= cap };
 }
 function calcMinesSummary() {
-  if (!minesData || !minesData.mines) return { avgFill: 0, ready20: false };
+  const rates = { gold: 0, ore: 0, wood: 0, gems: 0 };
+  if (!minesData || !minesData.mines) return { avgFill: 0, ready20: false, activeCount: 0, idleCount: 0, readyAcc: 0, rates };
   const unl = minesData.mines.filter(m => m.unlocked);
-  if (!unl.length) return { avgFill: 0, ready20: false };
-  let sum = 0, ready20 = false;
+  if (!unl.length) return { avgFill: 0, ready20: false, activeCount: 0, idleCount: 0, readyAcc: 0, rates };
+  let sum = 0, ready20 = false, activeCount = 0, idleCount = 0, readyAcc = 0;
   unl.forEach(m => {
     const l = calcMineLive(m);
     sum += l.fillPct;
     if (l.fillPct >= 20 && l.acc > 0) ready20 = true;
+    if (l.acc > 0 || (m.bonus_ingots || 0) > 0) readyAcc++;
+    if (l.active) {
+      activeCount++;
+      rates[m.res] = Math.round((rates[m.res] || 0) + Number(m.rate_hr || 0) * l.boostMult);
+    } else if (!l.full) {
+      idleCount++;
+    }
   });
-  return { avgFill: Math.round(sum / unl.length), ready20 };
+  return { avgFill: Math.round(sum / unl.length), ready20, activeCount, idleCount, readyAcc, rates };
 }
 
 function renderCitadel() {
@@ -1866,15 +1890,15 @@ function renderCitadel() {
       badge: cl < TOTAL_STAGES && state.energy >= CAMPAIGN_ENERGY_COST ? '10⚡' : '', badgeCls: 'green'
     },
     {
-      id: 'patrol', onclick: 'openPatrolModal()', icon: gIcon('locations/patrol.webp', 'md'), title: 'Патрулирование',
+      id: 'patrol', icon: gIcon('locations/patrol.webp', 'md'), title: 'Патрулирование',
       sub: patrolData && patrolData.locations ? `${(patrolData.locations.find(x => x.key === patrolData.active_location) || {}).name || 'Лесная роща'} · ${gIcon((patrolData.active_reagent || {}).icon || 'reagents/herb.webp', 'sm')}` : 'Выбор локации и длительности (2–12 ч)',
       status: !pat ? 'Загрузка…' : (pat.status === 'running' ? `<span id="citPatrolTimer">В пути: ${fmtHM(pat.remainingSec)}</span>` : (pat.status === 'ready' ? 'Завершён' : 'Свободно')),
       badge: pat && pat.status === 'ready' ? 'Награда готова!' : '', badgeCls: 'green'
     },
     {
       id: 'mines', icon: gIcon('locations/mines_hub.webp', 'md'), title: 'Активные шахты',
-      sub: '4 ресурсные шахты с улучшением и ускорением ×2',
-      status: minesData ? `Склад: ${mSum.avgFill}%` : 'Загрузка…',
+      sub: '4ч смены · Добыча/Вагонетка · Буст ×2/×3 · Копать',
+      status: minesData ? `Активно: ${mSum.activeCount}/4 · ${mSum.avgFill}%` : 'Загрузка…',
       badge: mSum.ready20 ? 'Есть добыча' : '', badgeCls: 'green'
     },
     {
@@ -1946,31 +1970,41 @@ function renderCitadel() {
 }
 
 function renderLordTalentsTab() {
-  const t = lordTalents || { ranks: {}, total_points: Math.floor(state.player.level / 5), spent: 0, available: Math.floor(state.player.level / 5), reset_cost_gems: 0, next_point_lvl: (Math.floor(state.player.level / 5) + 1) * 5 };
-  const totalPts = Math.floor(state.player.level / 5);
-  const ranks = t.ranks || state.lord_talents || {};
-  const spent = LORD_TALENT_NODES.reduce((sum, n) => sum + (Number(ranks[n.key]) || 0), 0);
-  const avail = Math.max(0, totalPts - spent);
-  const resetCost = typeof t.reset_cost_gems === 'number' ? t.reset_cost_gems : 0;
-  const canReset = spent > 0 && !talentBusy && (resetCost === 0 || state.gems >= resetCost);
+  const lt = lordTalents || {};
+  const ranks = (lt.ranks && Object.keys(lt.ranks).length) ? lt.ranks : ((state && state.lord_talents) || {});
+  const maxLvl = Number(lt.max_level || LORD_TALENT_MAX_LVL);
+  const lordLvl = Number(state.player.level || 1);
+  const capLvl = Number(lt.talent_cap || Math.min(maxLvl, Math.max(1, Math.floor(lordLvl / 5))));
+  const nextLim = lt.next_limit_lvl || (capLvl < maxLvl ? (capLvl + 1) * 5 : null);
+  const costs = lt.costs || {};
 
   const nodesHtml = LORD_TALENT_NODES.map(n => {
     const r = Number(ranks[n.key]) || 0;
-    const isMax = r >= n.maxRank;
-    const canUp = !isMax && avail >= 1 && !talentBusy;
+    const isMax = r >= maxLvl;
+    const isCapped = !isMax && r >= capLvl;
+    const needLord = (r + 1) * 5;
+    const cost = Number(costs[n.key] || (Math.round(80 * Math.pow(1.35, r) / 5) * 5));
+    const canUp = !isMax && !isCapped && (state.gems || 0) >= cost && !talentBusy;
+    let btnHtml = '';
+    if (isMax) {
+      btnHtml = `<button type="button" class="btn btn-sm btn-ghost" style="flex-shrink:0;margin:0" disabled>МАКС</button>`;
+    } else if (isCapped) {
+      btnHtml = `<button type="button" class="btn btn-sm btn-ghost" style="flex-shrink:0;margin:0" disabled><span class="inline-token">${gIcon('talents/node_locked.webp', 'sm')} Ур. ${needLord}</span></button>`;
+    } else {
+      btnHtml = `<button type="button" class="btn btn-sm" style="flex-shrink:0;margin:0;min-width:74px" ${canUp ? '' : 'disabled'} onclick="upgradeLordTalent('${n.key}')"><span class="inline-token">${fmt(cost)} ${gIcon('resources/mana_crystals.webp', 'sm')}</span></button>`;
+    }
     return `
       <div class="lord-talent-card ${isMax ? 'maxed' : ''}">
         <div class="lord-talent-ico">${gIcon(n.icon, 'md')}</div>
         <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
             <b style="font-size:.82rem">${n.name}</b>
-            <span class="b-lvl ${isMax ? 'max' : ''}">${r} / ${n.maxRank}</span>
+            <span class="b-lvl ${isMax ? 'max' : ''}">${r} / ${capLvl}</span>
           </div>
           <div class="muted" style="font-size:.69rem;margin-top:2px">${n.desc}</div>
+          ${r > capLvl ? `<div style="font-size:.66rem;color:#fde68a;margin-top:2px">Сохранено сверх лимита (нужен ${(r + 1) * 5} ур.)</div>` : ''}
         </div>
-        <button type="button" class="btn btn-sm ${isMax ? 'btn-ghost' : ''}" style="flex-shrink:0;margin:0;min-width:54px" ${canUp ? '' : 'disabled'} onclick="allocateLordTalent('${n.key}')">
-          ${isMax ? 'МАКС' : '+1'}
-        </button>
+        ${btnHtml}
       </div>`;
   }).join('');
 
@@ -1978,14 +2012,12 @@ function renderLordTalentsTab() {
     <div class="panel">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
         <div>
-          <b class="inline-token" style="font-size:.85rem">${gIcon('talents/talent_point.webp', 'sm')} Очки талантов: <span style="color:#4ade80">${avail}</span> / ${totalPts}</b>
-          <div class="muted">1 очко каждые 5 уровней Лорда · следующее на ${(totalPts + 1) * 5} ур.</div>
+          <b class="inline-token" style="font-size:.85rem">${gIcon('talents/talent_point.webp', 'sm')} Макс. ур. талантов: <span style="color:#d8b4fe">${capLvl} / ${maxLvl}</span></b>
+          <div class="muted">${nextLim ? `Потолок +1 каждые 5 ур. Лорда · след. на ${nextLim} ур.` : 'Открыт максимальный потолок талантов!'}</div>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" style="margin:0" ${canReset ? '' : 'disabled'} onclick="resetLordTalents()">
-          <span class="inline-token">${gIcon('talents/reset_potion.webp', 'sm')} Сбросить (${resetCost === 0 ? 'Бесплатно' : `${resetCost} 💎`})</span>
-        </button>
+        <b class="inline-token" style="font-size:.86rem">${fmt(state.gems || 0)} ${gIcon('resources/mana_crystals.webp', 'sm')}</b>
       </div>
-      <div class="muted">Таланты сразу усиливают характеристики Лорда и Отряда в 1v1, Охоте, Арене и Разломах.</div>
+      <div class="muted">Таланты усиливают Лорда и Отряд во всех режимах боя и улучшаются за самоцветы.</div>
     </div>
     ${nodesHtml}`;
 }
@@ -1993,10 +2025,6 @@ function renderLordTalentsTab() {
 function renderTraining() {
   const tr = state.training, lord = buildLord();
   const curSub = ui.trainSub === 'talents' ? 'talents' : 'stats';
-  const totalPts = Math.floor(state.player.level / 5);
-  const ranks = (lordTalents && lordTalents.ranks) || state.lord_talents || {};
-  const spent = LORD_TALENT_NODES.reduce((sum, n) => sum + (Number(ranks[n.key]) || 0), 0);
-  const availPts = Math.max(0, totalPts - spent);
 
   const headHtml = `
     <div class="screen-head">
@@ -2005,7 +2033,7 @@ function renderTraining() {
     </div>
     <div class="sub-tabs">
       <button class="sub-tab ${curSub === 'stats' ? 'active' : ''}" onclick="setTrainSub('stats')">${gIcon('battle/power_lightning.webp', 'sm')} Тренировка</button>
-      <button class="sub-tab ${curSub === 'talents' ? 'active' : ''}" onclick="setTrainSub('talents')">${gIcon('talents/talent_point.webp', 'sm')} Таланты${availPts ? ` <span class="m-badge green" style="padding:1px 5px">${availPts}</span>` : ''}</button>
+      <button class="sub-tab ${curSub === 'talents' ? 'active' : ''}" onclick="setTrainSub('talents')">${gIcon('talents/talent_point.webp', 'sm')} Таланты</button>
     </div>`;
 
   if (curSub === 'talents') {
@@ -2301,7 +2329,6 @@ function renderCity() {
   const trLvls = Object.values(state.training || {}).reduce((s, v) => s + (v || 0), 0);
   const potCnt = Object.values(state.potions || {}).reduce((a, b) => a + (b || 0), 0);
 
-  const availTal = Math.max(0, Math.floor(state.player.level / 5) - LORD_TALENT_NODES.reduce((s, n) => s + (Number(((lordTalents && lordTalents.ranks) || state.lord_talents || {})[n.key]) || 0), 0));
   const tiles = [
     {
       sub: 'army',
@@ -2317,7 +2344,7 @@ function renderCity() {
       title: 'Тренировка и Таланты',
       subTxt: 'Параметры Лорда и таланты отряда',
       status: `Ур. ${trLvls}`,
-      badge: availTal > 0 ? `+${availTal} тал.` : (canUpgradeAnyTraining() ? 'Доступно' : ''),
+      badge: canUpgradeAnyTraining() ? 'Доступно' : '',
       badgeCls: 'green'
     },
     {
@@ -3525,6 +3552,7 @@ function render() {
   const views = {
     citadel: renderCitadel,
     campaign: renderCampaign,
+    patrol: renderPatrolScreen,
     mines: renderMines,
     hunt: renderHunt,
     arena: renderArena,
@@ -3546,25 +3574,22 @@ async function fetchPatrol() {
   try {
     const res = await fetch('/api/patrol', { headers: { 'Authorization': 'Bearer ' + authToken } });
     if (res.ok) {
+      const replayNow = !!patrolData;
       patrolData = await res.json();
       syncServerTime(patrolData.server_time_ms);
-      if (ui.tab === 'citadel' && !replay) render();
-      if (!$('patrolModal').hidden) renderPatrolModal();
+      if ((ui.tab === 'citadel' && !replayNow) || ui.tab === 'patrol') render();
     }
   } catch (e) { }
 }
-function openPatrolModal() {
-  $('patrolModal').hidden = false;
+function renderPatrolScreen() {
   if (!patrolData && authToken) fetchPatrol();
-  renderPatrolModal();
-}
-function closePatrolModal() {
-  $('patrolModal').hidden = true;
-}
-function renderPatrolModal() {
+  const headerBar = `
+    <div class="screen-head">
+      <b class="inline-token">${gIcon('locations/patrol.webp', 'md')} Патрулирование</b>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Назад</button>
+    </div>`;
   if (!patrolData) {
-    $('patrolBox').innerHTML = `<div class="b-head"><b class="inline-token">${gIcon('locations/patrol.webp', 'sm')} Патрулирование</b><button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closePatrolModal()">✕</button></div><div class="muted">Загрузка данных патруля…</div>`;
-    return;
+    return `${headerBar}<div class="panel"><div class="muted">Загрузка данных патруля…</div></div>`;
   }
   const pat = calcPatrolLive();
   const isLocked = pat.status !== 'idle';
@@ -3619,22 +3644,22 @@ function renderPatrolModal() {
         <div class="muted" style="margin-bottom:5px;font-weight:700">Ожидаемая награда (${activeLocObj.name || 'Зона'} · ${patrolData.duration_hours} ч):</div>
         ${rewardsPreviewHtml}
       </div>`;
-    actionHtml = `<button type="button" class="btn" ${canStart ? '' : 'disabled'} onclick="startPatrol()"><span class="inline-token">${gIcon('locations/patrol.webp', 'sm')} Начать патруль (${enCost} ${gIcon('battle/stamina_potion.webp', 'sm')})</span></button>`;
+    actionHtml = `<button type="button" class="btn btn-patrol-start" ${canStart ? '' : 'disabled'} onclick="startPatrol()"><span class="inline-token">${gIcon('locations/patrol.webp', 'sm')} Начать патруль (${enCost} ${gIcon('battle/stamina_potion.webp', 'sm')})</span></button>`;
   } else if (pat.status === 'running') {
+    const pct = pat.totalSec > 0 ? Math.min(100, Math.round((pat.elapsedSec / pat.totalSec) * 100)) : 0;
     statusPanel = `
-      <div class="panel" style="padding:9px;margin-bottom:9px;border-color:rgba(56,189,248,.45)">
+      <div class="panel" style="padding:10px;margin-bottom:9px;border-color:rgba(56,189,248,.45)">
         <div class="xp-label">
           <span class="inline-token">${gIcon(activeLocObj.icon || 'locations/patrol_grove.webp', 'sm')} <b>${activeLocObj.name || 'Патруль'}</b> (${patrolData.duration_hours} ч)</span>
-          <b style="color:#7dd3fc">${fmtHMS(pat.remainingSec)}</b>
+          <b id="patrolPageRem" style="color:#7dd3fc">${fmtHMS(pat.remainingSec)}</b>
         </div>
-        ${bar(pat.elapsedSec, pat.totalSec, 'blue')}
+        <div class="bar blue" style="margin-bottom:6px"><i id="patrolPageBar" style="width:${pct}%"></i></div>
         <div class="muted" style="margin-top:6px;margin-bottom:4px">Ожидаемая добыча по завершении:</div>
         ${rewardsPreviewHtml}
       </div>`;
-    actionHtml = `<button type="button" class="btn btn-ghost" style="margin:0" disabled>В пути · осталось ${fmtHMS(pat.remainingSec)}</button>`;
   } else {
     statusPanel = `
-      <div class="panel" style="padding:9px;margin-bottom:9px;border-color:rgba(16,185,129,.65);background:linear-gradient(135deg, rgba(16,185,129,.12), #0a0e16 65%)">
+      <div class="panel" style="padding:10px;margin-bottom:9px;border-color:rgba(16,185,129,.65);background:linear-gradient(135deg, rgba(16,185,129,.12), #0a0e16 65%)">
         <div class="xp-label">
           <span class="inline-token" style="color:#4ade80;font-weight:800">${gIcon('battle/trophy_victory.webp', 'sm')} Патруль завершён! (${activeLocObj.name || 'Зона'})</span>
           <b style="color:#4ade80">100%</b>
@@ -3659,20 +3684,18 @@ function renderPatrolModal() {
       ${lastPatrolLoot.chest ? `<br><span style="color:#fde047"><span class="inline-token">${gIcon(lastPatrolLoot.chest.icon, 'sm')} <b>${lastPatrolLoot.chest.name}</b></span> в Инвентарь <span class="inline-token">(+1 ${gIcon('resources/golden_key.webp', 'sm')})</span></span>` : ''}
     </div>` : '';
 
-  $('patrolBox').innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-      <b class="inline-token" style="font-size:.95rem">${gIcon('locations/patrol.webp', 'md')} Патрулирование</b>
-      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closePatrolModal()">✕</button>
-    </div>
+  return `
+    ${headerBar}
     ${lastLootHtml}
-    <div class="muted" style="margin-bottom:4px;font-weight:700">1. Локация (открывается по главам Похода)</div>
-    <div class="patrol-locs">${locsHtml}</div>
-    <div class="muted" style="margin-bottom:4px;font-weight:700">2. Длительность вылазки</div>
-    <div class="patrol-durations">${dursHtml}</div>
-    ${isLocked ? '<div class="muted" style="color:#fde68a;margin-bottom:6px">Смена локации и времени заблокирована до сбора награды.</div>' : ''}
-    ${statusPanel}
-    ${actionHtml}
-  `;
+    <div class="panel">
+      <div class="muted" style="margin-bottom:4px;font-weight:700">1. Локация (открывается по главам Похода)</div>
+      <div class="patrol-locs">${locsHtml}</div>
+      <div class="muted" style="margin-bottom:4px;font-weight:700">2. Длительность вылазки</div>
+      <div class="patrol-durations">${dursHtml}</div>
+      ${isLocked ? '<div class="muted" style="color:#fde68a;margin-bottom:6px">Смена локации и времени заблокирована до сбора награды.</div>' : ''}
+      ${statusPanel}
+      ${actionHtml}
+    </div>`;
 }
 
 async function selectPatrolLoc(locKey) {
@@ -3695,7 +3718,6 @@ async function selectPatrolLoc(locKey) {
     patrolData = data.patrol;
     syncServerTime(data.server_time_ms);
     render();
-    renderPatrolModal();
   } catch (e) { toast('Ошибка связи с сервером', 'pat_net'); }
   finally { patrolBusy = false; }
 }
@@ -3716,7 +3738,6 @@ async function selectPatrolDur(hours) {
     patrolData = data.patrol;
     syncServerTime(data.server_time_ms);
     render();
-    renderPatrolModal();
   } catch (e) { toast('Ошибка связи с сервером', 'pat_net'); }
   finally { patrolBusy = false; }
 }
@@ -3729,7 +3750,7 @@ async function startPatrol() {
   if (state.energy < cost) return toast(`Недостаточно энергии (нужно ${cost})`, 'no_energy');
   patrolBusy = true;
   lastPatrolLoot = null;
-  renderPatrolModal();
+  render();
   await flushSaveIfPending();
   try {
     const res = await fetch('/api/patrol/start', {
@@ -3744,17 +3765,15 @@ async function startPatrol() {
     patrolData = data.patrol;
     syncServerTime(data.server_time_ms);
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-    render();
-    renderPatrolModal();
     toast(`${gIcon('locations/patrol.webp', 'sm')} Патруль отправлен на ${patrolData.duration_hours} ч!`, 'pat_started', 1);
   } catch (e) { toast('Ошибка связи с сервером', 'pat_net'); }
-  finally { patrolBusy = false; renderPatrolModal(); }
+  finally { patrolBusy = false; render(); }
 }
 
 async function claimPatrol() {
   if (!authToken || patrolBusy) return;
   patrolBusy = true;
-  renderPatrolModal();
+  render();
   await flushSaveIfPending();
   try {
     const res = await fetch('/api/patrol/claim', { method: 'POST', headers: { 'Authorization': 'Bearer ' + authToken } });
@@ -3774,11 +3793,9 @@ async function claimPatrol() {
     syncServerTime(data.server_time_ms);
     addAccountXp(c.xp);
     save(true);
-    render();
-    renderPatrolModal();
     toast(`${gIcon('resources/loot_bag.webp', 'sm')} Патруль собран: +${fmt(c.gold)} ${gIcon('resources/coins.webp', 'sm')}, +${fmt(c.xp)} XP`, 'pat_ok', 1);
   } catch (e) { toast('Ошибка связи с сервером', 'pat_net'); }
-  finally { patrolBusy = false; renderPatrolModal(); }
+  finally { patrolBusy = false; render(); }
 }
 
 async function fetchMines() {
@@ -3804,70 +3821,161 @@ const MINE_ICONS = {
   timber_camp: 'locations/mine_timber.webp',
   gem_quarry:  'locations/mine_crystal.webp'
 };
+function applyMinesPayload(data) {
+  minesData = {
+    mines: data.mines,
+    unlocked_count: data.unlocked_count,
+    active_count: data.active_count,
+    any_idle: data.any_idle,
+    avg_fill_pct: data.avg_fill_pct,
+    any_ready_20: data.any_ready_20,
+    boost_energy_cost: data.boost_energy_cost,
+    boost3_gem_cost: data.boost3_gem_cost,
+    extend_gem_cost: data.extend_gem_cost,
+    dig_used: data.dig_used,
+    dig_max: data.dig_max,
+    dig_left: data.dig_left,
+    dig_day: data.dig_day,
+    server_time_ms: data.server_time_ms
+  };
+  syncServerTime(data.server_time_ms);
+}
+function fmtCostSpans(c) {
+  return [
+    c.gold ? `<span class="inline-token">${fmt(c.gold)} ${gIcon('resources/coins.webp', 'sm')}</span>` : '',
+    c.wood ? `<span class="inline-token">${fmt(c.wood)} ${gIcon('resources/tree_pine.webp', 'sm')}</span>` : '',
+    c.ore  ? `<span class="inline-token">${fmt(c.ore)} ${gIcon('resources/ore_iron.webp', 'sm')}</span>` : ''
+  ].filter(Boolean).join(' + ');
+}
 function renderMines() {
   if (!minesData) {
     if (authToken) fetchMines();
-    return `<div class="screen-head"><b style="display:inline-flex;align-items:center;gap:6px">${gIcon('locations/mines_hub.webp', 'md')} Активные шахты</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button></div><div class="panel muted">Загрузка шахт…</div>`;
+    return `<div class="screen-head"><b class="inline-token">${gIcon('locations/mines_hub.webp', 'md')} Активные шахты</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Назад</button></div><div class="panel muted">Загрузка шахт…</div>`;
   }
   const mines = minesData.mines || [];
-  const anyReady = mines.some(m => m.unlocked && (calcMineLive(m).acc > 0 || m.bonus_ingots > 0));
-  const boostCost = minesData.boost_energy_cost || 15;
+  const mSum = calcMinesSummary();
+  const anyReady = mines.some(m => m.unlocked && (calcMineLive(m).acc > 0 || (m.bonus_ingots || 0) > 0));
+  const boost2Cost = Number(minesData.boost_energy_cost || 15);
+  const boost3Cost = Number(minesData.boost3_gem_cost || 15);
+  const extendCost = Number(minesData.extend_gem_cost || 10);
+  const digLeft = Number(minesData.dig_left != null ? minesData.dig_left : 5);
+  const digMax = Number(minesData.dig_max || 5);
+
+  const rateBadges = [
+    mSum.rates.gold ? `<span class="inline-token">+${fmt(mSum.rates.gold)}/ч ${gIcon('resources/coins.webp', 'sm')}</span>` : '',
+    mSum.rates.ore  ? `<span class="inline-token">+${mSum.rates.ore}/ч ${gIcon('resources/ore_iron.webp', 'sm')}</span>` : '',
+    mSum.rates.wood ? `<span class="inline-token">+${mSum.rates.wood}/ч ${gIcon('resources/tree_pine.webp', 'sm')}</span>` : '',
+    mSum.rates.gems ? `<span class="inline-token">+${mSum.rates.gems}/ч ${gIcon('resources/mana_crystals.webp', 'sm')}</span>` : ''
+  ].filter(Boolean).join(' · ') || '<span class="muted">Нет запущенных смен</span>';
+
+  const summaryHtml = `
+    <div class="mine-summary-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <b class="inline-token">${gIcon('locations/mines_hub.webp', 'sm')} В работе: ${mSum.activeCount} / ${minesData.unlocked_count || 4}</b>
+        <span class="muted">Склад ср.: <b>${mSum.avgFill}%</b></span>
+      </div>
+      <div style="font-size:.76rem;margin-bottom:8px">Добыча/ч: ${rateBadges}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+        <button type="button" class="btn btn-sm" style="margin:0" ${mSum.idleCount > 0 && !mineBusy ? '' : 'disabled'} onclick="startMines('all')">Запустить все (${mSum.idleCount})</button>
+        <button type="button" class="btn btn-gold btn-sm" style="margin:0" ${anyReady && !mineBusy ? '' : 'disabled'} onclick="claimMines('all')">Собрать всё</button>
+      </div>
+    </div>`;
+
+  const digLootHtml = lastDigLoot ? `
+    <div class="result win" style="margin-top:6px;margin-bottom:0;font-size:.74rem">
+      Найдено: <span class="inline-token">+${fmt(lastDigLoot.gold)} ${gIcon('resources/coins.webp', 'sm')}</span> ·
+      <span class="inline-token">+${lastDigLoot.ore} ${gIcon('resources/ore_iron.webp', 'sm')}</span>
+      ${lastDigLoot.gems ? ` · <span class="inline-token">+${lastDigLoot.gems} ${gIcon('resources/mana_crystals.webp', 'sm')}</span>` : ''}
+      ${lastDigLoot.ingots ? ` · <b class="inline-token">+${lastDigLoot.ingots} ${gIcon('resources/gold_bars.webp', 'sm')}</b>` : ''}
+      ${lastDigLoot.scrolls ? ` · <span class="inline-token">+${lastDigLoot.scrolls} ${gIcon('resources/scroll_exp.webp', 'sm')}</span>` : ''}
+    </div>` : '';
+
+  const digHtml = `
+    <div class="mine-dig-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="min-width:0;flex:1">
+          <b class="inline-token">${gIcon('resources/ore_iron.webp', 'sm')} Раскопки жилы</b>
+          <div class="muted" style="font-size:.71rem">Попыток сегодня: <b>${digLeft} / ${digMax}</b> (сброс в 04:00 UTC)</div>
+        </div>
+        <button type="button" class="btn btn-gold btn-sm" style="margin:0;flex-shrink:0" ${digLeft > 0 && !mineBusy ? '' : 'disabled'} onclick="digMines()">
+          <span class="inline-token">${gIcon('resources/ore_iron.webp', 'sm')} Копать</span>
+        </button>
+      </div>
+      ${digLootHtml}
+    </div>`;
 
   const cards = mines.map(m => {
     const live = calcMineLive(m);
     const resIcon = gIcon(MINE_RES_ICONS[m.res] || 'resources/coins.webp', 'sm');
-    const c = m.upgrade_cost || { gold: 0, wood: 0, ore: 0 };
-    const upgMax = m.level >= m.max_level;
-    const canUpg = m.unlocked && !upgMax && state.gold >= c.gold && state.wood >= c.wood && state.ore >= c.ore;
-    const costHtml = [
-      c.gold ? `<span class="inline-token">${fmt(c.gold)} 🪙</span>` : '',
-      c.wood ? `<span class="inline-token">${fmt(c.wood)} 🌲</span>` : '',
-      c.ore  ? `<span class="inline-token">${fmt(c.ore)} ⛏️</span>` : ''
-    ].filter(Boolean).join(' + ');
+    const rc = m.rate_upgrade_cost || { gold: 0, wood: 0, ore: 0 };
+    const cc = m.cart_upgrade_cost || { gold: 0, wood: 0, ore: 0 };
+    const rateMax = m.rate_level >= m.max_level;
+    const cartMax = m.cart_level >= m.max_level;
+    const canRateUpg = m.unlocked && !rateMax && !mineBusy && state.gold >= rc.gold && state.wood >= rc.wood && state.ore >= rc.ore;
+    const canCartUpg = m.unlocked && !cartMax && !mineBusy && state.gold >= cc.gold && state.wood >= cc.wood && state.ore >= cc.ore;
+    const effRateHr = Math.round(Number(m.rate_hr || 0) * live.boostMult);
+
+    const statusBadge = live.active
+      ? `<span id="mineShift_${m.mine_key}" class="pill p-blue">Смена: ${fmtHMS(live.shiftLeftSec)}</span>`
+      : (live.full ? `<span id="mineShift_${m.mine_key}" class="pill p-gold">Склад полон</span>` : `<span id="mineShift_${m.mine_key}" class="pill">Простой</span>`);
 
     return `
       <div class="mine-card ${m.unlocked ? '' : 'locked'}" data-mine="${m.mine_key}">
         <div class="mine-head">
           <div class="mine-ico-box">${gIcon(MINE_ICONS[m.mine_key] || 'locations/mines_hub.webp', 'md')}</div>
           <div style="flex:1;min-width:0">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
               <b>${m.name}</b>
-              <span class="b-lvl">Ур. ${m.level}/${m.max_level}</span>
+              ${m.unlocked ? statusBadge : `<span class="b-lvl">Закрыто</span>`}
             </div>
-            <div class="muted" style="font-size:.71rem">
+            <div class="muted" style="font-size:.71rem;margin-top:2px">
               ${m.unlocked
-                ? `<span class="inline-token">+${m.rate_hr}/ч ${resIcon}</span> · Склад: ${m.cap_hours} ч ${live.boostLeft > 0 ? `<span class="boost-pill">×2 ${fmtHM(live.boostLeft)}</span>` : ''}`
+                ? `<span class="inline-token">+${effRateHr}/ч ${resIcon}</span> · Склад: ${m.cap_hours} ч ${live.boostLeft > 0 ? `<span class="boost-pill">×${live.boostMult} ${fmtHM(live.boostLeft)}</span>` : ''}`
                 : `<span style="color:#fca5a5">Откроется на ${m.req_ch} гл. Похода или ${m.req_lvl} ур. Лорда</span>`}
             </div>
           </div>
         </div>
         ${m.unlocked ? `
           <div class="xp-label">
-            <span>Накоплено: <b class="inline-token">${fmt(live.acc)} / ${fmt(m.cap_amount)} ${resIcon}</b>${m.bonus_ingots ? ` + <b class="inline-token">${m.bonus_ingots} 🟨</b>` : ''}</span>
-            <b>${live.fillPct}%</b>
+            <span>Склад: <b id="mineAcc_${m.mine_key}" class="inline-token">${fmt(live.acc)} / ${fmt(m.cap_amount)} ${resIcon}</b>${m.bonus_ingots ? ` + <b class="inline-token">${m.bonus_ingots} ${gIcon('resources/gold_bars.webp', 'sm')}</b>` : ''}</span>
+            <b id="mineFill_${m.mine_key}">${live.fillPct}%</b>
           </div>
-          ${bar(live.acc, m.cap_amount, m.res === 'gold' ? 'gold' : (m.res === 'gems' ? 'blue' : ''))}
+          <div class="bar ${m.res === 'gold' ? 'gold' : (m.res === 'gems' ? 'blue' : '')}" style="margin-bottom:8px"><i id="mineBar_${m.mine_key}" style="width:${live.fillPct}%"></i></div>
           <div class="mine-acts">
-            <button type="button" class="btn" ${live.acc > 0 || m.bonus_ingots > 0 ? '' : 'disabled'} onclick="claimMines('${m.mine_key}')">Собрать</button>
-            <button type="button" class="btn btn-gold" ${state.energy >= boostCost ? '' : 'disabled'} onclick="boostMine('${m.mine_key}')">Ускорить ×2 (<span class="inline-token">${boostCost} ⚡</span>)</button>
-            <button type="button" class="btn btn-ghost" style="margin:0" ${canUpg ? '' : 'disabled'} onclick="upgradeMine('${m.mine_key}')">${upgMax ? 'Макс.' : `+1 ур.<br><small>${costHtml}</small>`}</button>
+            ${live.active
+              ? `<button type="button" class="btn btn-sm" ${live.canExtend && state.gems >= extendCost && !mineBusy ? '' : 'disabled'} onclick="extendMine('${m.mine_key}')"><span class="inline-token">+4ч (${extendCost} ${gIcon('resources/mana_crystals.webp', 'sm')})</span></button>`
+              : `<button type="button" class="btn btn-sm" ${!live.full && !mineBusy ? '' : 'disabled'} onclick="startMines('${m.mine_key}')">Запустить (4ч)</button>`}
+            <button type="button" class="btn btn-gold btn-sm" ${(live.acc > 0 || m.bonus_ingots > 0) && !mineBusy ? '' : 'disabled'} onclick="claimMines('${m.mine_key}')">Собрать</button>
+          </div>
+          <div class="mine-upg-row">
+            <button type="button" class="mine-upg-btn" ${canRateUpg ? '' : 'disabled'} onclick="upgradeMine('${m.mine_key}','rate')">
+              <b>Добыча · Ур. ${m.rate_level}/${m.max_level}</b>
+              <small>${rateMax ? 'Максимум' : fmtCostSpans(rc)}</small>
+            </button>
+            <button type="button" class="mine-upg-btn" ${canCartUpg ? '' : 'disabled'} onclick="upgradeMine('${m.mine_key}','cart')">
+              <b>Вагонетка · Ур. ${m.cart_level}/${m.max_level}</b>
+              <small>${cartMax ? 'Максимум' : fmtCostSpans(cc)}</small>
+            </button>
+          </div>
+          <div class="mine-acts">
+            <button type="button" class="btn btn-ghost btn-sm" style="margin:0" ${state.energy >= boost2Cost && !mineBusy ? '' : 'disabled'} onclick="boostMine('${m.mine_key}', 2)"><span class="inline-token">Буст ×2 (${boost2Cost} ${gIcon('battle/stamina_potion.webp', 'sm')})</span></button>
+            <button type="button" class="btn btn-ghost btn-sm" style="margin:0" ${state.gems >= boost3Cost && !mineBusy ? '' : 'disabled'} onclick="boostMine('${m.mine_key}', 3)"><span class="inline-token">Буст ×3 (${boost3Cost} ${gIcon('resources/mana_crystals.webp', 'sm')})</span></button>
           </div>` : ''}
       </div>`;
   }).join('');
 
   return `
     <div class="screen-head">
-      <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('locations/mines_hub.webp', 'md')} Активные шахты</b>
-      <div style="display:flex;gap:6px">
-        <button class="btn btn-sm" style="margin:0" ${anyReady ? '' : 'disabled'} onclick="claimMines('all')">Собрать всё</button>
-        <button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Главная</button>
-      </div>
+      <b class="inline-token">${gIcon('locations/mines_hub.webp', 'md')} Активные шахты</b>
+      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Назад</button>
     </div>
-    <div class="local-res-bar">${pill('🪙', state.gold, 'Золото')}${pill('⛏️', state.ore, 'Железная руда')}${pill('🌲', state.wood, 'Древесина')}${pill('💎', state.gems, 'Самоцветы')}</div>
+    ${summaryHtml}
+    ${digHtml}
     ${cards}`;
 }
 async function claimMines(mineKey) {
-  if (!authToken) return;
+  if (!authToken || mineBusy) return;
+  mineBusy = true; render();
   await flushSaveIfPending();
   try {
     const res = await fetch('/api/mines/claim', {
@@ -3878,51 +3986,118 @@ async function claimMines(mineKey) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Пока нечего собирать', 'm_err');
     state.gold = data.gold; state.ore = data.ore; state.wood = data.wood; state.gems = data.gems; state.ingots = data.ingots;
-    minesData = { mines: data.mines, avg_fill_pct: data.avg_fill_pct, any_ready_20: data.any_ready_20, boost_energy_cost: data.boost_energy_cost, server_time_ms: data.server_time_ms };
-    syncServerTime(data.server_time_ms);
-    save(true); render();
-    const g = data.gained;
-    const parts = [g.gold ? `+${fmt(g.gold)} 🪙` : '', g.ore ? `+${g.ore} ⛏️` : '', g.wood ? `+${g.wood} 🌲` : '', g.gems ? `+${g.gems} 💎` : '', g.ingots ? `+${g.ingots} 🟨` : ''].filter(Boolean).join(', ');
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    applyMinesPayload(data);
+    save(true);
+    const g = data.gained || {};
+    const parts = [
+      g.gold ? `<span class="inline-token">+${fmt(g.gold)} ${gIcon('resources/coins.webp', 'sm')}</span>` : '',
+      g.ore ? `<span class="inline-token">+${g.ore} ${gIcon('resources/ore_iron.webp', 'sm')}</span>` : '',
+      g.wood ? `<span class="inline-token">+${g.wood} ${gIcon('resources/tree_pine.webp', 'sm')}</span>` : '',
+      g.gems ? `<span class="inline-token">+${g.gems} ${gIcon('resources/mana_crystals.webp', 'sm')}</span>` : '',
+      g.ingots ? `<span class="inline-token">+${g.ingots} ${gIcon('resources/gold_bars.webp', 'sm')}</span>` : ''
+    ].filter(Boolean).join(', ');
     toast(`Собрано с шахт: ${parts}`, 'm_ok');
   } catch (e) { toast('Ошибка связи с сервером', 'm_net'); }
+  finally { mineBusy = false; render(); }
 }
-async function upgradeMine(mineKey) {
-  if (!authToken) return;
+async function startMines(mineKey) {
+  if (!authToken || mineBusy) return;
+  mineBusy = true; render();
+  try {
+    const res = await fetch('/api/mines/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ mine_key: mineKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось запустить шахты', 'm_st_err');
+    applyMinesPayload(data);
+    toast(`${gIcon('locations/mines_hub.webp', 'sm')} Смена 4ч запущена (${data.started_count || 1})!`, 'm_st_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'm_net'); }
+  finally { mineBusy = false; render(); }
+}
+async function extendMine(mineKey) {
+  if (!authToken || mineBusy) return;
+  mineBusy = true; render();
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/mines/extend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ mine_key: mineKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось продлить смену', 'm_ext_err');
+    if (typeof data.gems === 'number') state.gems = data.gems;
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    applyMinesPayload(data);
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    toast(`${gIcon('resources/mana_crystals.webp', 'sm')} Смена продлена на +4ч!`, 'm_ext_' + mineKey, 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'm_net'); }
+  finally { mineBusy = false; render(); }
+}
+async function upgradeMine(mineKey, upgradeType) {
+  if (!authToken || mineBusy) return;
+  mineBusy = true; render();
   await flushSaveIfPending();
   try {
     const res = await fetch('/api/mines/upgrade', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
-      body: JSON.stringify({ mine_key: mineKey })
+      body: JSON.stringify({ mine_key: mineKey, upgrade_type: upgradeType || 'rate' })
     });
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Недостаточно ресурсов', 'm_upg_err');
     state.gold = data.gold; state.wood = data.wood; state.ore = data.ore;
-    minesData = { mines: data.mines, avg_fill_pct: data.avg_fill_pct, any_ready_20: data.any_ready_20, boost_energy_cost: data.boost_energy_cost, server_time_ms: data.server_time_ms };
-    syncServerTime(data.server_time_ms);
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    applyMinesPayload(data);
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-    render();
-    toast('Шахта улучшена!', 'm_upg_' + mineKey, 1);
+    toast(upgradeType === 'cart' ? 'Вагонетка улучшена!' : 'Добыча улучшена!', 'm_upg_' + mineKey + '_' + upgradeType, 1);
   } catch (e) { toast('Ошибка связи с сервером', 'm_net'); }
+  finally { mineBusy = false; render(); }
 }
-async function boostMine(mineKey) {
-  if (!authToken) return;
+async function boostMine(mineKey, mult) {
+  if (!authToken || mineBusy) return;
+  mineBusy = true; render();
   await flushSaveIfPending();
   try {
     const res = await fetch('/api/mines/boost', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
-      body: JSON.stringify({ mine_key: mineKey })
+      body: JSON.stringify({ mine_key: mineKey, mult: mult || 2 })
     });
     const data = await res.json();
-    if (!res.ok) return toast(data.detail || 'Недостаточно энергии', 'm_bst_err');
-    state.energy = data.energy; state.energyTs = serverNow();
-    minesData = { mines: data.mines, avg_fill_pct: data.avg_fill_pct, any_ready_20: data.any_ready_20, boost_energy_cost: data.boost_energy_cost, server_time_ms: data.server_time_ms };
-    syncServerTime(data.server_time_ms);
+    if (!res.ok) return toast(data.detail || 'Недостаточно ресурсов для ускорения', 'm_bst_err');
+    if (typeof data.energy === 'number') { state.energy = data.energy; state.energyTs = serverNow(); }
+    if (typeof data.gems === 'number') state.gems = data.gems;
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    applyMinesPayload(data);
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
-    render();
-    toast('Ускорение шахты ×2 на 2 часа активировано!', 'm_bst_' + mineKey, 1);
+    toast(`Ускорение ×${data.mult || mult} на 2 часа активировано!`, 'm_bst_' + mineKey, 1);
   } catch (e) { toast('Ошибка связи с сервером', 'm_net'); }
+  finally { mineBusy = false; render(); }
+}
+async function digMines() {
+  if (!authToken || mineBusy) return;
+  mineBusy = true; render();
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/mines/dig', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + authToken }
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось выполнить раскопки', 'm_dig_err');
+    const r = data.reward || {};
+    lastDigLoot = r;
+    state.gold = data.gold; state.ore = data.ore; state.gems = data.gems; state.ingots = data.ingots; state.scrolls = data.scrolls;
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    applyMinesPayload(data);
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    toast(`${gIcon('resources/ore_iron.webp', 'sm')} Раскопки: +${fmt(r.gold || 0)} золота, +${r.ore || 0} руды`, 'm_dig_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'm_net'); }
+  finally { mineBusy = false; render(); }
 }
 
 /* ============ ПРОФИЛЬ И КАСТОМИЗАЦИЯ ЛОРДА ============ */
@@ -4256,16 +4431,33 @@ if (typeof document !== 'undefined' && $('hud')) {
     }
     if (state.energy !== prev && ui.tab === 'citadel' && !replay) render();
     const ptEl = $('citPatrolTimer');
+    const pRemEl = $('patrolPageRem');
+    const pBarEl = $('patrolPageBar');
     if (patrolData) {
       const pLive = calcPatrolLive();
       if (pLive) {
-        if (pLive.status === 'running' && ptEl) {
-          ptEl.textContent = `В пути: ${fmtHM(pLive.remainingSec)}`;
-        } else if (pLive.status === 'ready' && ptEl && ui.tab === 'citadel' && !replay) {
+        if (pLive.status === 'running') {
+          if (ptEl) ptEl.textContent = `В пути: ${fmtHM(pLive.remainingSec)}`;
+          if (pRemEl) pRemEl.textContent = fmtHMS(pLive.remainingSec);
+          if (pBarEl) pBarEl.style.width = `${pLive.totalSec > 0 ? Math.min(100, Math.round((pLive.elapsedSec / pLive.totalSec) * 100)) : 0}%`;
+        } else if (pLive.status === 'ready' && ((ptEl && ui.tab === 'citadel') || (pRemEl && ui.tab === 'patrol')) && !replay) {
           render();
         }
       }
     }
-    if (!$('patrolModal').hidden && patrolData) renderPatrolModal();
+    if (minesData && ui.tab === 'mines' && !replay) {
+      (minesData.mines || []).forEach(m => {
+        if (!m.unlocked) return;
+        const l = calcMineLive(m);
+        const sEl = $('mineShift_' + m.mine_key);
+        const aEl = $('mineAcc_' + m.mine_key);
+        const fEl = $('mineFill_' + m.mine_key);
+        const bEl = $('mineBar_' + m.mine_key);
+        if (sEl && l.active) sEl.textContent = `Смена: ${fmtHMS(l.shiftLeftSec)}`;
+        if (aEl) aEl.innerHTML = rich(`${fmt(l.acc)} / ${fmt(m.cap_amount)} ${gIcon(MINE_RES_ICONS[m.res] || 'resources/coins.webp', 'sm')}`);
+        if (fEl) fEl.textContent = `${l.fillPct}%`;
+        if (bEl) bEl.style.width = `${l.fillPct}%`;
+      });
+    }
   }, 1000);
 }
