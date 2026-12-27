@@ -1721,12 +1721,11 @@ function buyClanShop(item) {
   }
 }
 
-function testResources() {
+async function testResources() {
   syncEnergy();
   addAccountXp(200);
   state.energy = getMaxEnergy();
   state.energyTs = serverNow();
-  state.gold += 85000;
   state.gems += 50;
   state.ingots += 60;
   state.wood += 3000;
@@ -1745,8 +1744,39 @@ function testResources() {
       state.cards[u.id].dupes += 12;
     }
   });
-  save(); render();
-  toast(`${gIcon('resources/supply_box.webp', 'sm')} Тест-ресурсы: +45k 🪙, +40 🟨, полная ⚡, зелья/бомбы и дубликаты открытых карт!`, 'test_res', 1);
+  if (enchantsData) enchantsData.ingots = state.ingots;
+
+  if (authToken) {
+    save();
+    await flushSaveIfPending();
+    try {
+      const res = await fetch('/api/dev/grant_test_resources', {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + authToken }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (typeof data.gold === 'number') state.gold = data.gold;
+        if (typeof data._rev === 'number') state._rev = data._rev;
+        if (data.runes) runesData = data.runes;
+        if (towerData && typeof data.rune_shards === 'number') towerData.rune_shards = data.rune_shards;
+        try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+      } else {
+        state.gold += 5000000;
+        save();
+      }
+    } catch (e) {
+      state.gold += 5000000;
+      save();
+    }
+  } else {
+    state.gold += 5000000;
+    save();
+  }
+  render();
+  if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
+  if (!$('enchantModal').hidden && openEnchantSlot) openEnchantModal(openEnchantSlot);
+  toast(`${gIcon('resources/supply_box.webp', 'sm')} Тест-ресурсы: +5M 🪙, +10k оск. рун, +60 🟨, +50 крист., полная ⚡, ресурсы и карты!`, 'test_res', 1);
 }
 
 function resetAll() {

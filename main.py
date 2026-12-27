@@ -4219,6 +4219,41 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
     }
 
 
+@app.post("/api/dev/grant_test_resources")
+async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_user)):
+    """Атомарная выдача серверных тест-ресурсов (+10 000 rune_shards, +5 000 000 gold)."""
+    grant_shards = 10000
+    grant_gold = 5000000
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        trow = ensure_tower_state(conn, user["id"])
+        new_shards = int(trow["rune_shards"] or 0) + grant_shards
+        conn.execute(
+            "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
+            (new_shards, user["id"]),
+        )
+        new_gold = int(save_obj.get("gold") or 0) + grant_gold
+        save_obj["gold"] = new_gold
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_runes = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+    return {
+        "ok": True,
+        "granted": {"gold": grant_gold, "rune_shards": grant_shards},
+        "gold": new_gold,
+        "rune_shards": new_shards,
+        "_rev": save_obj["_rev"],
+        "runes": new_runes,
+    }
+
+
 if __name__ == "__main__":
     import uvicorn
 
