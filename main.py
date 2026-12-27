@@ -261,6 +261,20 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS user_companions (
+                user_id INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                level INTEGER NOT NULL DEFAULT 1,
+                stars INTEGER NOT NULL DEFAULT 1,
+                equipped INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, kind, item_key),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS lord_talents (
                 user_id INTEGER PRIMARY KEY,
                 talents_json TEXT NOT NULL DEFAULT '{}',
@@ -1583,6 +1597,8 @@ async def login(payload: LoginPayload):
         talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
         tower_payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
         runes_payload = get_user_runes_payload(conn, user["id"], save_obj, user["lord_level"])
+        enchants_payload = get_user_enchants_payload(conn, user["id"], save_obj, user["lord_level"])
+        companions_payload = get_user_companions_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
 
     return {
@@ -1598,6 +1614,9 @@ async def login(payload: LoginPayload):
         "talents": talents_payload,
         "tower": tower_payload,
         "runes": runes_payload,
+        "enchants": enchants_payload,
+        "companions": companions_payload,
+        "showcase": equip_payload.get("showcase"),
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
@@ -1622,6 +1641,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         tower_payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
         runes_payload = get_user_runes_payload(conn, user["id"], save_obj, user["lord_level"])
         enchants_payload = get_user_enchants_payload(conn, user["id"], save_obj, user["lord_level"])
+        companions_payload = get_user_companions_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
     return {
         "user_id": user["id"],
@@ -1636,6 +1656,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "tower": tower_payload,
         "runes": runes_payload,
         "enchants": enchants_payload,
+        "companions": companions_payload,
         "showcase": equip_payload.get("showcase"),
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
@@ -2757,6 +2778,8 @@ def _make_server_fighter(
         "execute": min(0.40, max(0.0, fx.get("execute", 0.0))),
         "double_strike": min(0.28, max(0.0, fx.get("doubleStrike", 0.0))),
         "evasion": min(0.25, max(0.0, fx.get("evasion", 0.0))),
+        "boss_dmg_pct": max(0.0, fx.get("bossDmgPct", 0.0)),
+        "pet_skill": fx.get("petSkill") if isinstance(fx.get("petSkill"), dict) else None,
         "side": side,
         "row": row,
         "rarity_rank": rarity_rank,
@@ -2776,8 +2799,9 @@ def compute_lord_stats(
     equip_totals_override: Optional[dict[str, Any]] = None,
     rune_totals_override: Optional[dict[str, Any]] = None,
     enchant_totals_override: Optional[dict[str, Any]] = None,
+    companion_totals_override: Optional[dict[str, Any]] = None,
 ) -> dict[str, float]:
-    """Единая формула итоговых статов Лорда: база + тренировка + 14 слотов + сеты + руны + зачарование слотов + таланты."""
+    """Единая формула итоговых статов Лорда: база + тренировка + 14 слотов + сеты (%) + руны + чары + знамя/маунты/питомец + таланты."""
     p = save_obj.get("player") or {}
     lord_lvl = max(1, int(p.get("level") or fallback_lord_lvl or 1))
     tr = save_obj.get("training") or {}
@@ -2801,11 +2825,16 @@ def compute_lord_stats(
     else:
         en = get_user_enchants_totals(conn, user_id)
 
+    if companion_totals_override is not None:
+        cp = companion_totals_override
+    else:
+        cp = get_user_companions_totals(conn, user_id)
+
     tal_payload = get_lord_talents_payload(conn, user_id, save_obj, lord_lvl)
     tb = tal_payload.get("bonuses") or {}
 
-    hp_flat = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0) + float(rn.get("hp") or 0) + float(en.get("hp") or 0)
-    atk_flat = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0) + float(rn.get("atk") or 0) + float(en.get("atk") or 0)
+    hp_flat = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0) + float(rn.get("hp") or 0) + float(en.get("hp") or 0) + float(cp.get("hp") or 0)
+    atk_flat = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0) + float(rn.get("atk") or 0) + float(en.get("atk") or 0) + float(cp.get("atk") or 0)
     armor_flat = (
         16
         + (lord_lvl - 1) * 3
@@ -2813,11 +2842,12 @@ def compute_lord_stats(
         + float(eq.get("armor") or 0)
         + float(rn.get("armor") or 0)
         + float(en.get("armor") or 0)
+        + float(cp.get("armor") or 0)
         + float(tb.get("armor_lord") or 0)
     )
-    set_hp_pct = float(eq.get("set_hp_pct") or 0.0)
-    set_atk_pct = float(eq.get("set_atk_pct") or 0.0)
-    set_arm_pct = float(eq.get("set_armor_pct") or 0.0)
+    set_hp_pct = float(eq.get("set_hp_pct") or 0.0) + float(cp.get("hp_pct") or 0.0)
+    set_atk_pct = float(eq.get("set_atk_pct") or 0.0) + float(cp.get("atk_pct") or 0.0)
+    set_arm_pct = float(eq.get("set_armor_pct") or 0.0) + float(cp.get("armor_pct") or 0.0)
     set_crit_pct = float(eq.get("set_crit_pct") or 0.0)
 
     hp = hp_flat * (1.0 + set_hp_pct / 100.0)
@@ -2841,6 +2871,8 @@ def compute_lord_stats(
         "double_strike_pct": float(rn.get("double_strike_pct") or 0.0),
         "evasion_pct": float(rn.get("evasion_pct") or 0.0),
         "regen_pct": float(rn.get("regen_pct") or 0.0),
+        "boss_dmg_pct": float(cp.get("boss_dmg_pct") or 0.0),
+        "loot_pct": float(cp.get("loot_pct") or 0.0),
     }
 
 
@@ -2864,6 +2896,7 @@ def build_player_tower_team(
 
     prof = save_obj.get("profile") or {}
     lord_name = (prof.get("lord_name") or "").strip() or "Эльфийский Лорд"
+    cp_totals = get_user_companions_totals(conn, user_id)
     lord_fx = {
         "regen": 0.03 + min(0.12, float(ls.get("regen_pct") or 0.0) / 100.0),
         "critDmg": ls["crit_dmg_extra"],
@@ -2872,6 +2905,8 @@ def build_player_tower_team(
         "execute": min(0.40, float(ls.get("execute_pct") or 0.0) / 100.0),
         "doubleStrike": min(0.28, float(ls.get("double_strike_pct") or 0.0) / 100.0),
         "evasion": min(0.25, float(ls.get("evasion_pct") or 0.0) / 100.0),
+        "bossDmgPct": float(ls.get("boss_dmg_pct") or 0.0) / 100.0,
+        "petSkill": cp_totals.get("active_pet_skill"),
     }
     team = [
         _make_server_fighter(
@@ -3136,6 +3171,50 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                     for m in mates:
                         if m["hp"] > 0:
                             m["hp"] = min(float(m["max_hp"]), m["hp"] + m["max_hp"] * f["heal_aura"])
+                # Навык активного питомца: срабатывает каждые 3 раунда (3, 6, 9, ...)
+                pskill = f.get("pet_skill")
+                if pskill and rnd % 3 == 0 and f["hp"] > 0:
+                    foes_pet = alive_list(opp_group)
+                    if foes_pet:
+                        pt = foes_pet[0]
+                        pet_dmg = 0
+                        pet_heal = 0
+                        if float(pskill.get("heal_pct") or 0) > 0:
+                            before_h = f["hp"]
+                            f["hp"] = min(float(f["max_hp"]), f["hp"] + f["max_hp"] * (float(pskill["heal_pct"]) / 100.0))
+                            pet_heal = int(round(f["hp"] - before_h))
+                        if float(pskill.get("dmg_pct") or 0) > 0:
+                            pen = min(0.95, float(pskill.get("armor_pen") or 0.0))
+                            raw_pd = f["atk"] * (float(pskill["dmg_pct"]) / 100.0)
+                            raw_pd *= 100.0 / (100.0 + pt["armor"] * (1.0 - pen))
+                            pet_dmg = max(1, int(round(raw_pd)))
+                            pt["hp"] = max(0.0, pt["hp"] - pet_dmg)
+                            if side == "a":
+                                total_ally_dmg += pet_dmg
+                            else:
+                                total_enemy_dmg += pet_dmg
+                        events.append({
+                            "round": rnd,
+                            "attacker_uid": f["uid"],
+                            "attacker_name": pskill.get("pet_name") or "Питомец",
+                            "attacker_side": att_side,
+                            "target_uid": pt["uid"],
+                            "target_name": pt["name"],
+                            "target_side": tgt_side,
+                            "damage": pet_dmg,
+                            "pet_heal": pet_heal,
+                            "pet_skill_name": pskill.get("skill_name") or "Навык питомца",
+                            "is_pet_skill": True,
+                            "is_crit": False,
+                            "is_supercrit": False,
+                            "is_double": False,
+                            "is_evaded": False,
+                            "is_execute": False,
+                            "killed": pt["hp"] <= 0,
+                            "reflect": 0,
+                            "attacker_hp": int(round(f["hp"])),
+                            "target_hp": int(round(pt["hp"])),
+                        })
                 # Основные удары (1 + double_shot лучников) + доп. удар от Руны Бури (55% урона)
                 shot_mults = [1.0]
                 if f["double_shot"] > 0 and random.random() < f["double_shot"]:
@@ -3176,6 +3255,8 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                     dmg = f["atk"] * (0.9 + random.random() * 0.2) * dmg_scale
                     if f["strong_vs"] and f["strong_vs"] == t["element"]:
                         dmg *= 1.5
+                    if f.get("boss_dmg_pct", 0.0) > 0 and t.get("is_boss"):
+                        dmg *= (1.0 + f["boss_dmg_pct"])
                     is_execute = False
                     if f.get("execute", 0.0) > 0 and t["hp"] < t["max_hp"] * 0.35:
                         dmg *= (1.0 + f["execute"])
@@ -3754,15 +3835,19 @@ def build_lord_showcase(
 
     rn_totals = get_user_runes_totals(conn, user_id)
     en_totals = get_user_enchants_totals(conn, user_id)
+    cp_totals = get_user_companions_totals(conn, user_id)
+    zero_cp = {"hp": 0, "atk": 0, "armor": 0, "hp_pct": 0.0, "atk_pct": 0.0, "armor_pct": 0.0, "boss_dmg_pct": 0.0, "loot_pct": 0.0}
 
-    st_base_eq = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=zero_rn, enchant_totals_override=zero_en)
-    st_ench = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=zero_rn, enchant_totals_override=en_totals)
-    st_runes = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals)
-    st_full = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals)
+    st_base_eq = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=zero_rn, enchant_totals_override=zero_en, companion_totals_override=zero_cp)
+    st_ench = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=zero_rn, enchant_totals_override=en_totals, companion_totals_override=zero_cp)
+    st_runes = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals, companion_totals_override=zero_cp)
+    st_comp = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals, companion_totals_override=cp_totals)
+    st_full = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals, companion_totals_override=cp_totals)
 
     p_base_eq = calc_lord_power_from_stats(st_base_eq)
     p_ench = calc_lord_power_from_stats(st_ench)
     p_runes = calc_lord_power_from_stats(st_runes)
+    p_comp = calc_lord_power_from_stats(st_comp)
     p_total = calc_lord_power_from_stats(st_full)
 
     emap = get_user_enchants_map(conn, user_id)
@@ -3796,9 +3881,10 @@ def build_lord_showcase(
         "power_total": p_total,
         "power_sources": {
             "base_and_equip": p_base_eq,
-            "sets": max(0, p_total - p_runes),
+            "sets": max(0, p_total - p_comp),
             "enchants": max(0, p_ench - p_base_eq),
             "runes": max(0, p_runes - p_ench),
+            "companions": max(0, p_comp - p_runes),
         },
         "combat_stats": {
             "hp": int(round(st_full["hp"])),
@@ -4526,6 +4612,389 @@ async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_u
         "rune_shards": new_shards,
         "_rev": save_obj["_rev"],
         "runes": new_runes,
+    }
+
+
+# ============ ЗНАМЁНА, МАУНТЫ И ПИТОМЦЫ (3 коллекции в #hero/banners, #hero/mounts, #hero/pets) ============
+COMPANION_MAX_LEVEL = 20
+COMPANION_RARITY_META = {
+    "common":    {"name": "Обыч.",  "color": "#94a3b8", "rank": 1},
+    "rare":      {"name": "Редк.",  "color": "#38bdf8", "rank": 2},
+    "epic":      {"name": "Эпич.",  "color": "#c084fc", "rank": 3},
+    "legendary": {"name": "Лег.",   "color": "#facc15", "rank": 4},
+    "mythic":    {"name": "Миф.",   "color": "#f43f5e", "rank": 5},
+}
+
+COMPANION_CATALOG: dict[str, list[dict[str, Any]]] = {
+    "banner": [
+        {"key": "banner_grove",     "name": "Стяг Рощи",            "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "hp_pct": 3.0,  "atk_pct": 2.0,  "armor_pct": 2.0,  "boss_dmg_pct": 0.0,  "icon": "battle/war_banner.webp"},
+        {"key": "banner_hunt",      "name": "Знамя Охотников",      "rarity": "rare",      "starter": False, "unlock": {"gold": 15000, "ingots": 0},    "hp_pct": 4.0,  "atk_pct": 5.0,  "armor_pct": 3.0,  "boss_dmg_pct": 0.0,  "icon": "battle/attack_swords.webp"},
+        {"key": "banner_citadel",   "name": "Штандарт Цитадели",    "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 120},  "hp_pct": 7.0,  "atk_pct": 5.0,  "armor_pct": 7.0,  "boss_dmg_pct": 4.0,  "icon": "battle/shield_defense.webp"},
+        {"key": "banner_sun",       "name": "Стяг Золотого Солнца", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 450},  "hp_pct": 10.0, "atk_pct": 9.0,  "armor_pct": 8.0,  "boss_dmg_pct": 8.0,  "icon": "resources/lord_crown.webp"},
+        {"key": "banner_worldtree", "name": "Знамя Миродрева",      "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1200}, "hp_pct": 14.0, "atk_pct": 13.0, "armor_pct": 12.0, "boss_dmg_pct": 15.0, "icon": "battle/power_lightning.webp"},
+    ],
+    "mount": [
+        {"key": "mount_stag",    "name": "Лесной Олень",       "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "loot_pct": 5.0,  "hp": 60,  "atk": 8,  "armor": 5,  "p_hp": 30,  "p_atk": 4,  "p_armor": 2,  "icon": "resources/tree_pine.webp"},
+        {"key": "mount_wolf",    "name": "Лютоволк Сумрака",   "rarity": "rare",      "starter": False, "unlock": {"gold": 18000, "ingots": 0},    "loot_pct": 9.0,  "hp": 110, "atk": 18, "armor": 9,  "p_hp": 55,  "p_atk": 9,  "p_armor": 5,  "icon": "battle/enemy_beast.webp"},
+        {"key": "mount_panther", "name": "Теневая Пантера",    "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 150},  "loot_pct": 14.0, "hp": 190, "atk": 32, "armor": 15, "p_hp": 95,  "p_atk": 16, "p_armor": 8,  "icon": "battle/speed_x2.webp"},
+        {"key": "mount_griffin", "name": "Королевский Грифон", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 500},  "loot_pct": 20.0, "hp": 320, "atk": 55, "armor": 28, "p_hp": 160, "p_atk": 28, "p_armor": 14, "icon": "battle/lord_vip.webp"},
+        {"key": "mount_dragon",  "name": "Изумрудный Дрейк",   "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1400}, "loot_pct": 28.0, "hp": 520, "atk": 90, "armor": 48, "p_hp": 260, "p_atk": 45, "p_armor": 24, "icon": "resources/boss_void.webp"},
+    ],
+    "pet": [
+        {"key": "pet_wisp",    "name": "Светляк Рощи",    "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "hp": 50,  "atk": 6,  "armor": 4,  "skill_name": "Исцеление Рощи", "heal_pct": 10.0, "dmg_pct": 0.0,   "armor_pen": 0.0,  "icon": "battle/hp.webp"},
+        {"key": "pet_owl",     "name": "Лунная Сова",     "rarity": "rare",      "starter": False, "unlock": {"gold": 18000, "ingots": 0},    "hp": 80,  "atk": 14, "armor": 6,  "skill_name": "Взор Луны",      "heal_pct": 0.0,  "dmg_pct": 115.0, "armor_pen": 0.40, "icon": "battle/target_crit.webp"},
+        {"key": "pet_golem",   "name": "Дух-Хранитель",   "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 150},  "hp": 160, "atk": 14, "armor": 18, "skill_name": "Каменный щит",   "heal_pct": 8.0,  "dmg_pct": 95.0,  "armor_pen": 0.25, "icon": "battle/stone_skin.webp"},
+        {"key": "pet_phoenix", "name": "Огненный Феникс", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 500},  "hp": 220, "atk": 42, "armor": 15, "skill_name": "Пламя Феникса",  "heal_pct": 0.0,  "dmg_pct": 145.0, "armor_pen": 0.60, "icon": "resources/boss_fire.webp"},
+        {"key": "pet_wyrm",    "name": "Древний Змей",    "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1400}, "hp": 380, "atk": 70, "armor": 30, "skill_name": "Ярость Бездны",  "heal_pct": 10.0, "dmg_pct": 175.0, "armor_pen": 0.75, "icon": "resources/boss_frost.webp"},
+    ],
+}
+COMPANION_BY_KEY: dict[tuple[str, str], dict[str, Any]] = {
+    (kind, item["key"]): item
+    for kind, lst in COMPANION_CATALOG.items()
+    for item in lst
+}
+
+
+class CompanionActionPayload(BaseModel):
+    kind: str
+    item_key: str
+
+
+def companion_stars_for_level(level: int) -> int:
+    lvl = max(1, int(level))
+    if lvl >= 20:
+        return 5
+    if lvl >= 15:
+        return 4
+    if lvl >= 10:
+        return 3
+    if lvl >= 5:
+        return 2
+    return 1
+
+
+def companion_upgrade_cost(rarity: str, cur_lvl: int) -> dict[str, int]:
+    lvl = max(1, int(cur_lvl))
+    if lvl >= COMPANION_MAX_LEVEL:
+        return {"gold": 0, "ingots": 0}
+    if rarity == "common":
+        return {"gold": 1200 + lvl * 900, "ingots": 0}
+    if rarity == "rare":
+        return {"gold": int(round((1200 + lvl * 900) * 1.4)), "ingots": 0}
+    mult = {"epic": 1.0, "legendary": 1.6, "mythic": 2.3}.get(rarity, 1.0)
+    return {
+        "gold": int(round((3000 + lvl * 1800) * mult)),
+        "ingots": int(round((12 + lvl * 6) * mult)),
+    }
+
+
+def ensure_user_companions(conn: sqlite3.Connection, user_id: int) -> None:
+    rows = conn.execute(
+        "SELECT kind, item_key, equipped FROM user_companions WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    by_kind: dict[str, list[sqlite3.Row]] = {"banner": [], "mount": [], "pet": []}
+    for r in rows:
+        if r["kind"] in by_kind:
+            by_kind[r["kind"]].append(r)
+    for kind in ("banner", "mount", "pet"):
+        if not by_kind[kind]:
+            starter = COMPANION_CATALOG[kind][0]
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO user_companions (user_id, kind, item_key, level, stars, equipped)
+                VALUES (?, ?, ?, 1, 1, 1)
+                """,
+                (user_id, kind, starter["key"]),
+            )
+
+
+def get_user_companions_totals(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
+    ensure_user_companions(conn, user_id)
+    rows = conn.execute(
+        "SELECT kind, item_key, level, stars, equipped FROM user_companions WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    totals: dict[str, Any] = {
+        "hp": 0,
+        "atk": 0,
+        "armor": 0,
+        "hp_pct": 0.0,
+        "atk_pct": 0.0,
+        "armor_pct": 0.0,
+        "boss_dmg_pct": 0.0,
+        "loot_pct": 0.0,
+        "active_pet_skill": None,
+    }
+    for r in rows:
+        kind = str(r["kind"])
+        key = str(r["item_key"])
+        cfg = COMPANION_BY_KEY.get((kind, key))
+        if not cfg:
+            continue
+        lvl = max(1, min(COMPANION_MAX_LEVEL, int(r["level"] or 1)))
+        eq = bool(r["equipped"])
+        lm = 1.0 + (lvl - 1) * 0.12
+        if kind == "banner" and eq:
+            totals["hp_pct"] = round(totals["hp_pct"] + cfg["hp_pct"] * lm, 1)
+            totals["atk_pct"] = round(totals["atk_pct"] + cfg["atk_pct"] * lm, 1)
+            totals["armor_pct"] = round(totals["armor_pct"] + cfg["armor_pct"] * lm, 1)
+            totals["boss_dmg_pct"] = round(totals["boss_dmg_pct"] + cfg["boss_dmg_pct"] * lm, 1)
+        elif kind == "mount":
+            # Коллекционный пассив от каждого открытого маунта
+            totals["hp"] += int(round(cfg["p_hp"] * lm))
+            totals["atk"] += int(round(cfg["p_atk"] * lm))
+            totals["armor"] += int(round(cfg["p_armor"] * lm))
+            if eq:
+                totals["hp"] += int(round(cfg["hp"] * lm))
+                totals["atk"] += int(round(cfg["atk"] * lm))
+                totals["armor"] += int(round(cfg["armor"] * lm))
+                totals["loot_pct"] = round(cfg["loot_pct"] * lm, 1)
+        elif kind == "pet" and eq:
+            totals["hp"] += int(round(cfg["hp"] * lm))
+            totals["atk"] += int(round(cfg["atk"] * lm))
+            totals["armor"] += int(round(cfg["armor"] * lm))
+            totals["active_pet_skill"] = {
+                "pet_key": key,
+                "pet_name": cfg["name"],
+                "skill_name": cfg["skill_name"],
+                "heal_pct": round(cfg["heal_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["heal_pct"] > 0 else 0.0,
+                "dmg_pct": round(cfg["dmg_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["dmg_pct"] > 0 else 0.0,
+                "armor_pen": float(cfg["armor_pen"]),
+                "cooldown": 3,
+            }
+    return totals
+
+
+def get_user_companions_payload(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: Optional[dict[str, Any]] = None,
+    fallback_lord_lvl: int = 1,
+) -> dict[str, Any]:
+    ensure_user_companions(conn, user_id)
+    rows = conn.execute(
+        "SELECT kind, item_key, level, stars, equipped FROM user_companions WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    owned_map = {(str(r["kind"]), str(r["item_key"])): r for r in rows}
+
+    collections: dict[str, list[dict[str, Any]]] = {"banner": [], "mount": [], "pet": []}
+    equipped_summary: dict[str, Any] = {"banner": None, "mount": None, "pet": None}
+
+    for kind in ("banner", "mount", "pet"):
+        for cfg in COMPANION_CATALOG[kind]:
+            row = owned_map.get((kind, cfg["key"]))
+            owned = row is not None
+            lvl = max(1, min(COMPANION_MAX_LEVEL, int(row["level"] or 1))) if owned else 1
+            stars = companion_stars_for_level(lvl) if owned else 1
+            eq = bool(row["equipped"]) if owned else False
+            lm = 1.0 + (lvl - 1) * 0.12
+            rmeta = COMPANION_RARITY_META[cfg["rarity"]]
+            entry: dict[str, Any] = {
+                "kind": kind,
+                "item_key": cfg["key"],
+                "name": cfg["name"],
+                "rarity": cfg["rarity"],
+                "rarity_name": rmeta["name"],
+                "rarity_color": rmeta["color"],
+                "icon": cfg["icon"],
+                "owned": owned,
+                "equipped": eq,
+                "level": lvl,
+                "max_level": COMPANION_MAX_LEVEL,
+                "stars": stars,
+                "unlock_cost": cfg["unlock"],
+                "upgrade_cost": companion_upgrade_cost(cfg["rarity"], lvl) if owned else {"gold": 0, "ingots": 0},
+            }
+            if kind == "banner":
+                entry["stats"] = {
+                    "hp_pct": round(cfg["hp_pct"] * lm, 1),
+                    "atk_pct": round(cfg["atk_pct"] * lm, 1),
+                    "armor_pct": round(cfg["armor_pct"] * lm, 1),
+                    "boss_dmg_pct": round(cfg["boss_dmg_pct"] * lm, 1),
+                }
+            elif kind == "mount":
+                entry["stats"] = {
+                    "loot_pct": round(cfg["loot_pct"] * lm, 1),
+                    "hp": int(round(cfg["hp"] * lm)),
+                    "atk": int(round(cfg["atk"] * lm)),
+                    "armor": int(round(cfg["armor"] * lm)),
+                }
+                entry["passive"] = {
+                    "hp": int(round(cfg["p_hp"] * lm)),
+                    "atk": int(round(cfg["p_atk"] * lm)),
+                    "armor": int(round(cfg["p_armor"] * lm)),
+                }
+            elif kind == "pet":
+                entry["stats"] = {
+                    "hp": int(round(cfg["hp"] * lm)),
+                    "atk": int(round(cfg["atk"] * lm)),
+                    "armor": int(round(cfg["armor"] * lm)),
+                }
+                entry["skill"] = {
+                    "name": cfg["skill_name"],
+                    "cooldown": 3,
+                    "heal_pct": round(cfg["heal_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["heal_pct"] > 0 else 0.0,
+                    "dmg_pct": round(cfg["dmg_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["dmg_pct"] > 0 else 0.0,
+                    "armor_pen_pct": int(round(cfg["armor_pen"] * 100)),
+                }
+            collections[kind].append(entry)
+            if eq:
+                equipped_summary[kind] = entry
+
+    totals = get_user_companions_totals(conn, user_id)
+    return {
+        "collections": collections,
+        "equipped": equipped_summary,
+        "totals": totals,
+    }
+
+
+@app.get("/api/companions/state")
+async def api_companions_state(user: sqlite3.Row = Depends(get_current_user)):
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        payload = get_user_companions_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return payload
+
+
+@app.post("/api/companions/unlock")
+async def api_companions_unlock(payload: CompanionActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+    kind = str(payload.kind or "").strip().lower()
+    key = str(payload.item_key or "").strip()
+    cfg = COMPANION_BY_KEY.get((kind, key))
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Неизвестный элемент коллекции")
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        ensure_user_companions(conn, user["id"])
+        existing = conn.execute(
+            "SELECT 1 FROM user_companions WHERE user_id = ? AND kind = ? AND item_key = ?",
+            (user["id"], kind, key),
+        ).fetchone()
+        if existing:
+            raise HTTPException(status_code=400, detail="Уже открыто")
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        cost_g = int(cfg["unlock"].get("gold", 0))
+        cost_i = int(cfg["unlock"].get("ingots", 0))
+        cur_g = int(save_obj.get("gold") or 0)
+        cur_i = int(save_obj.get("ingots") or 0)
+        if cur_g < cost_g:
+            raise HTTPException(status_code=400, detail=f"Недостаточно золота (нужно {cost_g})")
+        if cur_i < cost_i:
+            raise HTTPException(status_code=400, detail=f"Недостаточно золотых слитков (нужно {cost_i})")
+        save_obj["gold"] = cur_g - cost_g
+        save_obj["ingots"] = cur_i - cost_i
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        conn.execute(
+            "INSERT INTO user_companions (user_id, kind, item_key, level, stars, equipped) VALUES (?, ?, ?, 1, 1, 0)",
+            (user["id"], kind, key),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
+        state_p = get_user_companions_payload(conn, user["id"], save_obj, lord_lvl)
+        showcase = build_lord_showcase(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+    return {
+        "ok": True,
+        "gold": save_obj["gold"],
+        "ingots": save_obj["ingots"],
+        "_rev": save_obj["_rev"],
+        "total_power": total_pow,
+        "state": state_p,
+        "showcase": showcase,
+    }
+
+
+@app.post("/api/companions/equip")
+async def api_companions_equip(payload: CompanionActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+    kind = str(payload.kind or "").strip().lower()
+    key = str(payload.item_key or "").strip()
+    if (kind, key) not in COMPANION_BY_KEY:
+        raise HTTPException(status_code=400, detail="Неизвестный элемент коллекции")
+    with get_db() as conn:
+        ensure_user_companions(conn, user["id"])
+        row = conn.execute(
+            "SELECT 1 FROM user_companions WHERE user_id = ? AND kind = ? AND item_key = ?",
+            (user["id"], kind, key),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Сначала откройте этот предмет")
+        conn.execute("UPDATE user_companions SET equipped = 0 WHERE user_id = ? AND kind = ?", (user["id"], kind))
+        conn.execute("UPDATE user_companions SET equipped = 1 WHERE user_id = ? AND kind = ? AND item_key = ?", (user["id"], kind, key))
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
+        state_p = get_user_companions_payload(conn, user["id"], save_obj, lord_lvl)
+        showcase = build_lord_showcase(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+    return {"ok": True, "total_power": total_pow, "state": state_p, "showcase": showcase}
+
+
+@app.post("/api/companions/upgrade")
+async def api_companions_upgrade(payload: CompanionActionPayload, user: sqlite3.Row = Depends(get_current_user)):
+    kind = str(payload.kind or "").strip().lower()
+    key = str(payload.item_key or "").strip()
+    cfg = COMPANION_BY_KEY.get((kind, key))
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Неизвестный элемент коллекции")
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        ensure_user_companions(conn, user["id"])
+        row = conn.execute(
+            "SELECT level FROM user_companions WHERE user_id = ? AND kind = ? AND item_key = ?",
+            (user["id"], kind, key),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=400, detail="Сначала откройте этот предмет")
+        cur_lvl = max(1, int(row["level"] or 1))
+        if cur_lvl >= COMPANION_MAX_LEVEL:
+            raise HTTPException(status_code=400, detail=f"Достигнут макс. уровень ({COMPANION_MAX_LEVEL})")
+        cost = companion_upgrade_cost(cfg["rarity"], cur_lvl)
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        cur_g = int(save_obj.get("gold") or 0)
+        cur_i = int(save_obj.get("ingots") or 0)
+        if cur_g < cost["gold"]:
+            raise HTTPException(status_code=400, detail=f"Недостаточно золота (нужно {cost['gold']})")
+        if cur_i < cost["ingots"]:
+            raise HTTPException(status_code=400, detail=f"Недостаточно золотых слитков (нужно {cost['ingots']})")
+        new_lvl = cur_lvl + 1
+        new_stars = companion_stars_for_level(new_lvl)
+        save_obj["gold"] = cur_g - cost["gold"]
+        save_obj["ingots"] = cur_i - cost["ingots"]
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        conn.execute(
+            "UPDATE user_companions SET level = ?, stars = ? WHERE user_id = ? AND kind = ? AND item_key = ?",
+            (new_lvl, new_stars, user["id"], kind, key),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
+        state_p = get_user_companions_payload(conn, user["id"], save_obj, lord_lvl)
+        showcase = build_lord_showcase(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+    return {
+        "ok": True,
+        "level": new_lvl,
+        "stars": new_stars,
+        "gold": save_obj["gold"],
+        "ingots": save_obj["ingots"],
+        "_rev": save_obj["_rev"],
+        "total_power": total_pow,
+        "state": state_p,
+        "showcase": showcase,
     }
 
 

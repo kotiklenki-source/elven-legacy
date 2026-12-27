@@ -57,6 +57,8 @@ let enchantsData = null;
 let enchantBusy = false;
 let openEnchantSlot = null;
 let lordShowcase = null;
+let companionsData = null;
+let companionBusy = false;
 let runeModalSocket = 1;
 let openRuneModalId = null;
 let runeMergeMaxRarity = 'ancient';
@@ -494,6 +496,7 @@ function makeFighter(unit, element, hp, atk, armor, crit, fx, uid) {
     resilience: Math.max(0, fx.resilience || 0),
     doubleShot: fx.doubleShot, doubleStrike: Math.min(0.28, fx.doubleStrike || 0),
     execute: Math.min(0.40, fx.execute || 0), evasion: Math.min(0.25, fx.evasion || 0),
+    petSkill: fx.petSkill || null,
     armorPen: fx.armorPen, thorns: fx.thorns,
     dmgReduce: Math.min(0.75, fx.dmgReduce), healAura: fx.healAura,
     lifesteal: fx.lifesteal, regen: fx.regen, allyHeal: fx.allyHeal
@@ -552,20 +555,24 @@ function lordEnchantSlotMap() {
   for (const s of ((enchantsData && enchantsData.slots) || [])) m[s.slot_key] = s;
   return m;
 }
+function lordCompanionTotals() {
+  return (companionsData && companionsData.totals) || { hp: 0, atk: 0, armor: 0, hp_pct: 0, atk_pct: 0, armor_pct: 0, boss_dmg_pct: 0, loot_pct: 0, active_pet_skill: null };
+}
 function buildLord() {
-  const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals(), rn = lordRuneTotals(), en = lordEnchantTotals(), tb = lordTalentBonuses();
-  const hpFlat = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0) + (rn.hp || 0) + (en.hp || 0);
-  const atkFlat = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0) + (rn.atk || 0) + (en.atk || 0);
-  const armFlat = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0) + tb.armor_lord;
-  const hp = hpFlat * (1 + Number(eq.set_hp_pct || 0) / 100);
-  const atk = atkFlat * (1 + Number(eq.set_atk_pct || 0) / 100);
-  const armor = armFlat * (1 + Number(eq.set_armor_pct || 0) / 100);
+  const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals(), rn = lordRuneTotals(), en = lordEnchantTotals(), cp = lordCompanionTotals(), tb = lordTalentBonuses();
+  const hpFlat = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0) + (rn.hp || 0) + (en.hp || 0) + (cp.hp || 0);
+  const atkFlat = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0) + (rn.atk || 0) + (en.atk || 0) + (cp.atk || 0);
+  const armFlat = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0) + (cp.armor || 0) + tb.armor_lord;
+  const hp = hpFlat * (1 + (Number(eq.set_hp_pct || 0) + Number(cp.hp_pct || 0)) / 100);
+  const atk = atkFlat * (1 + (Number(eq.set_atk_pct || 0) + Number(cp.atk_pct || 0)) / 100);
+  const armor = armFlat * (1 + (Number(eq.set_armor_pct || 0) + Number(cp.armor_pct || 0)) / 100);
   const crit = 0.08 + tr.crit * 0.002 + ((eq.crit_pct || 0) + Number(eq.set_crit_pct || 0) + (rn.crit_pct || 0)) / 100;
   const fx = emptyFx();
   fx.regen = 0.03 + Math.min(0.12, Number(rn.regen_pct || 0) / 100);
   fx.execute = Math.min(0.40, Number(rn.execute_pct || 0) / 100);
   fx.doubleStrike = Math.min(0.28, Number(rn.double_strike_pct || 0) / 100);
   fx.evasion = Math.min(0.25, Number(rn.evasion_pct || 0) / 100);
+  fx.petSkill = cp.active_pet_skill || null;
   fx.critDmg = effLevels(tr.crit) * 0.01 + tb.crit_dmg_lord;
   fx.armorPen = tb.armor_pen_lord;
   fx.resilience = tb.resilience_lord + (av.el === 'frost' ? 0.12 : 0);
@@ -728,6 +735,28 @@ function* roundGen(B) {
       const mates = alive(group);
       if (f.regen && f.hp < f.maxHp) f.hp = Math.min(f.maxHp, f.hp + f.maxHp * f.regen);
       if (f.healAura) mates.forEach(m => m.hp = Math.min(m.maxHp, m.hp + m.maxHp * f.healAura));
+      if (f.petSkill && B.round % 3 === 0 && f.hp > 0) {
+        const foesPet = alive(side === 'a' ? B.enemies : B.allies);
+        if (foesPet.length) {
+          const pt = foesPet[0];
+          const ps = f.petSkill;
+          let pParts = [];
+          if (ps.heal_pct > 0) {
+            const beforeH = f.hp;
+            f.hp = Math.min(f.maxHp, f.hp + f.maxHp * (ps.heal_pct / 100));
+            const hAmt = Math.round(f.hp - beforeH);
+            if (hAmt > 0) pParts.push(`<span style="color:#4ade80">+${fmt(hAmt)} HP</span>`);
+          }
+          if (ps.dmg_pct > 0) {
+            const pen = Math.min(0.95, Number(ps.armor_pen || 0));
+            const pDmg = Math.max(1, Math.round(f.atk * (ps.dmg_pct / 100) * (100 / (100 + pt.armor * (1 - pen)))));
+            pt.hp = Math.max(0, pt.hp - pDmg);
+            B.lastFx = { attackerUid: f.uid, targetUid: pt.uid, damage: pDmg, isCrit: false };
+            pParts.push(`<b>−${fmt(pDmg)}</b> по ${pt.name}${pt.hp <= 0 ? ' ☠' : ''}`);
+          }
+          yield { text: `<span style="color:#c084fc"><b>★ ${escHtml(ps.pet_name)}</b> (${escHtml(ps.skill_name)}):</span> ${pParts.join(' · ')}` };
+        }
+      }
       const shotMults = [1];
       if (f.doubleShot && Math.random() < f.doubleShot) shotMults.push(1);
       if (f.doubleStrike && Math.random() < f.doubleStrike) shotMults.push(0.55);
@@ -1275,7 +1304,8 @@ function go(tab, sub) {
       ui.forgeTab = 'runes';
     } else {
       ui.tab = 'hero';
-      ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : (['equip', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip');
+      const validHeroSubs = ['equip', 'custom', 'profile', 'banners', 'mounts', 'pets'];
+      ui.heroSub = validHeroSubs.includes(sub) ? sub : (validHeroSubs.includes(ui.heroSub) ? ui.heroSub : 'equip');
       ui.citySub = null;
     }
   } else if (tab === 'city') {
@@ -1304,6 +1334,7 @@ function go(tab, sub) {
     fetchEquipment();
     fetchRunes();
     fetchEnchants();
+    fetchCompanions();
   }
   if (ui.tab === 'city' && ui.citySub === 'forge' && authToken) {
     fetchEquipment();
@@ -1313,10 +1344,13 @@ function go(tab, sub) {
 }
 function setHeroSub(sub) {
   ui.cardId = null;
-  ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : 'equip';
+  const validHeroSubs = ['equip', 'custom', 'profile', 'banners', 'mounts', 'pets'];
+  ui.heroSub = validHeroSubs.includes(sub) ? sub : 'equip';
   render();
-  if (authToken && ui.heroSub === 'equip') {
-    fetchEquipment(); fetchRunes(); fetchEnchants();
+  window.scrollTo(0, 0);
+  if (authToken) {
+    if (ui.heroSub === 'equip') { fetchEquipment(); fetchRunes(); fetchEnchants(); fetchCompanions(); }
+    else if (['banners', 'mounts', 'pets'].includes(ui.heroSub)) fetchCompanions(true);
   }
 }
 function setForgeTab(ft) {
@@ -1391,7 +1425,7 @@ function applyRouteParts(tab, sub, extra, extra2) {
       ui.forgeTab = 'runes';
       ui.cardId = null;
     } else {
-      ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : 'equip';
+      ui.heroSub = ['equip', 'custom', 'profile', 'banners', 'mounts', 'pets'].includes(sub) ? sub : 'equip';
       ui.citySub = null;
       ui.cardId = null;
     }
@@ -3150,6 +3184,9 @@ function renderInventory() {
 }
 
 function renderHero() {
+  if (ui.heroSub === 'banners') return renderHeroCompanionPage('banner');
+  if (ui.heroSub === 'mounts') return renderHeroCompanionPage('mount');
+  if (ui.heroSub === 'pets') return renderHeroCompanionPage('pet');
   const curSub = ['equip', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip';
   const subBar = `
     <div class="hero-tabs">
@@ -3381,6 +3418,7 @@ function renderEquipment() {
           <small>Руны (${rsum.used}/${rsum.total}) ›</small>
           <b>+${fmt(src.runes)}</b>
         </button>
+        <div class="showcase-src" style="grid-column:span 2"><small>Спутники (Знамя · Маунты · Питомец)</small><b>+${fmt(src.companions || 0)}</b></div>
       </div>
 
       <div class="showcase-stats">
@@ -3435,23 +3473,32 @@ function renderEquipment() {
           <b style="font-size:.82rem;display:block">${lordDisplayName()}</b>
           <div class="muted" style="font-size:.64rem">${ttl.name}</div>
         </div>
-        <div class="hero-special-slots">
-          <button type="button" class="hero-special-slot" onclick="toast('Слот «Знамя» откроется в следующем обновлении','sp_banner')">
-            ${gIcon('battle/war_banner.webp', 'sm')}
-            <span>Знамя</span>
-            <small>скоро</small>
-          </button>
-          <button type="button" class="hero-special-slot" onclick="toast('Слот «Маунт» откроется в следующем обновлении','sp_mount')">
-            ${gIcon('talents/node_locked.webp', 'sm')}
-            <span>Маунт</span>
-            <small>скоро</small>
-          </button>
-          <button type="button" class="hero-special-slot" onclick="toast('Слот «Питомец» откроется в следующем обновлении','sp_pet')">
-            ${gIcon('battle/enemy_beast.webp', 'sm')}
-            <span>Питомец</span>
-            <small>скоро</small>
-          </button>
-        </div>
+        ${(() => {
+          const eqC = (companionsData && companionsData.equipped) || {};
+          const slotBtn = (kind, subRoute, fallbackLabel, fallbackIcon) => {
+            const it = eqC[kind];
+            if (it) {
+              return `
+                <button type="button" class="hero-special-slot equipped" style="border-color:${it.rarity_color}" onclick="setHeroSub('${subRoute}')">
+                  ${gIcon(it.icon, 'sm')}
+                  <span style="color:${it.rarity_color}">${escHtml(it.name.split(' ')[0])}</span>
+                  <small>Ур.${it.level}</small>
+                </button>`;
+            }
+            return `
+              <button type="button" class="hero-special-slot" onclick="setHeroSub('${subRoute}')">
+                ${gIcon(fallbackIcon, 'sm')}
+                <span>${fallbackLabel}</span>
+                <small>выбрать</small>
+              </button>`;
+          };
+          return `
+            <div class="hero-special-slots">
+              ${slotBtn('banner', 'banners', 'Знамя', 'battle/war_banner.webp')}
+              ${slotBtn('mount', 'mounts', 'Маунт', 'resources/tree_pine.webp')}
+              ${slotBtn('pet', 'pets', 'Питомец', 'battle/enemy_beast.webp')}
+            </div>`;
+        })()}
       </div>
       <div class="equip-col">${right.map(slotHtml).join('')}</div>
     </div>
@@ -4615,6 +4662,17 @@ function closeTowerModal() {
 }
 function formatTowerEventHtml(ev) {
   if (typeof ev === 'string') return escHtml(ev);
+  if (ev.is_pet_skill) {
+    const parts = [];
+    if (ev.pet_heal > 0) parts.push(`<span style="color:#4ade80">+${fmt(ev.pet_heal)} HP</span>`);
+    if (ev.damage > 0) parts.push(`<b>−${fmt(ev.damage)}</b> по ${escHtml(ev.target_name)}${ev.killed ? ' <b>☠</b>' : ''}`);
+    return `<span style="color:#64748b">Р${ev.round}:</span> <span style="color:#c084fc;font-weight:700">★ ${escHtml(ev.attacker_name)}</span> (${escHtml(ev.pet_skill_name || 'Навык')}): ${parts.join(' · ')}`;
+  }
+  if (ev.is_evaded) {
+    const aCol = ev.attacker_side === 'player' ? '#86efac' : '#fca5a5';
+    const tCol = ev.target_side === 'player' ? '#86efac' : '#fca5a5';
+    return `<span style="color:#64748b">Р${ev.round}:</span> <span style="color:${aCol};font-weight:700">${escHtml(ev.attacker_name)}</span> → <span style="color:${tCol}">${escHtml(ev.target_name)}</span> <b style="color:#38bdf8">Уклонение!</b>`;
+  }
   const aCol = ev.attacker_side === 'player' ? '#86efac' : '#fca5a5';
   const tCol = ev.target_side === 'player' ? '#86efac' : '#fca5a5';
   let tags = '';
@@ -5045,6 +5103,176 @@ function fmtRuneStatsRich(st) {
   ].filter(Boolean);
   return parts.length ? parts.join(' ') : '<span class="muted">Нет бонусов</span>';
 }
+// ===== ЗНАМЁНА, МАУНТЫ И ПИТОМЦЫ (#hero/banners, #hero/mounts, #hero/pets) =====
+async function fetchCompanions(forceRender = false) {
+  if (!authToken) return;
+  try {
+    const res = await fetch('/api/companions/state', { headers: { 'Authorization': 'Bearer ' + authToken } });
+    if (res.ok) {
+      const had = !!companionsData;
+      companionsData = await res.json();
+      if (forceRender || !had) render();
+    }
+  } catch (e) { }
+}
+function renderHeroCompanionPage(kind) {
+  if (!companionsData && authToken) fetchCompanions(true);
+  const meta = {
+    banner: { title: 'Знамёна Лорда', sub: 'Армейские стяги: +% HP, Атака, Броня и урон по боссам', ico: 'battle/war_banner.webp' },
+    mount:  { title: 'Маунты',        sub: 'Добыча в Походе/Охоте + коллекционный пассив от всех открытых', ico: 'resources/tree_pine.webp' },
+    pet:    { title: 'Питомцы',       sub: 'Активный помощник: применяет боевой навык каждые 3 раунда', ico: 'battle/enemy_beast.webp' }
+  }[kind];
+  if (!companionsData) {
+    return `<div class="screen-head"><b>${meta.title}</b><button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="setHeroSub('equip')">← Герой</button></div><div class="panel muted">Загрузка коллекции…</div>`;
+  }
+  const list = (companionsData.collections && companionsData.collections[kind]) || [];
+  const tot = companionsData.totals || {};
+
+  const summaryHtml = kind === 'banner'
+    ? `<div class="panel" style="padding:8px 10px;margin-bottom:8px;font-size:.72rem">
+         <b>Активный бафф знамени:</b> +${tot.hp_pct || 0}% HP · +${tot.atk_pct || 0}% АТК · +${tot.armor_pct || 0}% Бр.${tot.boss_dmg_pct ? ` · <span style="color:#fde047">+${tot.boss_dmg_pct}% по боссам</span>` : ''}
+       </div>`
+    : (kind === 'mount'
+      ? `<div class="panel" style="padding:8px 10px;margin-bottom:8px;font-size:.72rem">
+           <b>Активный бонус добычи:</b> <span style="color:#4ade80">+${tot.loot_pct || 0}% золота и опыта</span> · Открыто маунтов: <b>${list.filter(x => x.owned).length}/${list.length}</b>
+         </div>`
+      : `<div class="panel" style="padding:8px 10px;margin-bottom:8px;font-size:.72rem">
+           <b>Активный питомец:</b> ${tot.active_pet_skill ? `<b style="color:#c084fc">${escHtml(tot.active_pet_skill.pet_name)}</b> — ${escHtml(tot.active_pet_skill.skill_name)} (каждые 3 раунда)` : 'Не выбран'}
+         </div>`);
+
+  const cardsHtml = list.map(it => {
+    const starsTxt = '★'.repeat(it.stars || 1);
+    let descHtml = '';
+    if (kind === 'banner') {
+      const s = it.stats || {};
+      descHtml = `<div style="font-size:.7rem;color:#e2e8f0">+${s.hp_pct}% HP · +${s.atk_pct}% АТК · +${s.armor_pct}% Бр.${s.boss_dmg_pct ? ` · <span style="color:#fde047">+${s.boss_dmg_pct}% боссам</span>` : ''}</div>`;
+    } else if (kind === 'mount') {
+      const s = it.stats || {}, ps = it.passive || {};
+      descHtml = `
+        <div style="font-size:.7rem;color:#4ade80">Актив: +${s.loot_pct}% зол./XP · +${fmt(s.hp)} HP · +${fmt(s.atk)} АТК${s.armor ? ` · +${s.armor} Бр.` : ''}</div>
+        <div style="font-size:.65rem;color:#94a3b8">Пассив коллекции: +${fmt(ps.hp)} HP · +${fmt(ps.atk)} АТК${ps.armor ? ` · +${ps.armor} Бр.` : ''}</div>`;
+    } else {
+      const s = it.stats || {}, sk = it.skill || {};
+      const skParts = [];
+      if (sk.dmg_pct > 0) skParts.push(`удар ${sk.dmg_pct}% АТК${sk.armor_pen_pct ? ` (игнор ${sk.armor_pen_pct}% бр.)` : ''}`);
+      if (sk.heal_pct > 0) skParts.push(`лечение ${sk.heal_pct}% HP`);
+      descHtml = `
+        <div style="font-size:.7rem;color:#e2e8f0">+${fmt(s.hp)} HP · +${fmt(s.atk)} АТК${s.armor ? ` · +${s.armor} Бр.` : ''}</div>
+        <div style="font-size:.66rem;color:#c084fc">Навык (раз в 3 раунда) — <b>${escHtml(sk.name)}</b>: ${skParts.join(' + ')}</div>`;
+    }
+
+    let actsHtml = '';
+    if (!it.owned) {
+      const uc = it.unlock_cost || { gold: 0, ingots: 0 };
+      const canUnl = !companionBusy && state.gold >= uc.gold && state.ingots >= uc.ingots;
+      const cStr = [uc.gold ? `${fmt(uc.gold)} 🪙` : '', uc.ingots ? `${fmt(uc.ingots)} 🟨` : ''].filter(Boolean).join(' + ');
+      actsHtml = `<button type="button" class="btn btn-gold btn-sm" style="margin:0;width:100%" ${canUnl ? '' : 'disabled'} onclick="unlockCompanion('${kind}','${it.item_key}')">Открыть (${cStr})</button>`;
+    } else {
+      const up = it.upgrade_cost || { gold: 0, ingots: 0 };
+      const isMax = it.level >= it.max_level;
+      const canUp = !isMax && !companionBusy && state.gold >= up.gold && state.ingots >= up.ingots;
+      const uStr = [up.gold ? `${fmt(up.gold)} 🪙` : '', up.ingots ? `${fmt(up.ingots)} 🟨` : ''].filter(Boolean).join(' + ');
+      actsHtml = `
+        <div class="comp-acts">
+          ${it.equipped
+            ? `<button type="button" class="btn btn-ghost btn-sm" disabled>Надет ✓</button>`
+            : `<button type="button" class="btn btn-patrol-start btn-sm" ${companionBusy ? 'disabled' : ''} onclick="equipCompanion('${kind}','${it.item_key}')">Надеть</button>`}
+          ${isMax
+            ? `<button type="button" class="btn btn-ghost btn-sm" disabled>Макс. Ур.${it.max_level}</button>`
+            : `<button type="button" class="btn btn-gold btn-sm" ${canUp ? '' : 'disabled'} onclick="upgradeCompanion('${kind}','${it.item_key}')">Улучшить (${uStr})</button>`}
+        </div>`;
+    }
+
+    return `
+      <div class="comp-card" style="border-color:${it.equipped ? '#10b981' : (it.owned ? it.rarity_color + '99' : 'var(--border)')}">
+        <div class="comp-head">
+          <div class="comp-ico" style="border-color:${it.rarity_color}">${gIcon(it.icon, 'md')}</div>
+          <div style="flex:1;min-width:0">
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+              <b style="font-size:.82rem;color:${it.rarity_color}">${escHtml(it.name)}</b>
+              <span class="b-lvl" style="font-size:.58rem;padding:0 5px">${it.rarity_name}</span>
+            </div>
+            <div class="muted" style="font-size:.66rem">${it.owned ? `Ур. ${it.level}/${it.max_level} · <span style="color:#fde047">${starsTxt}</span>${it.equipped ? ' · <b style="color:#4ade80">Надет</b>' : ' · Открыт'}` : 'Закрыт'}</div>
+          </div>
+        </div>
+        ${descHtml}
+        ${actsHtml}
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="screen-head" style="margin-bottom:6px">
+      <b style="display:inline-flex;align-items:center;gap:6px">${gIcon(meta.ico, 'md')} ${meta.title}</b>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="setHeroSub('equip')">← Герой</button>
+    </div>
+    <div class="muted" style="font-size:.68rem;margin-bottom:8px">${meta.sub}</div>
+    <div class="local-res-bar">${pill('🪙', state.gold, 'Золото')}${pill('🟨', state.ingots, 'Золотые слитки', 'ingot-pill')}</div>
+    ${summaryHtml}
+    ${cardsHtml}`;
+}
+async function unlockCompanion(kind, itemKey) {
+  if (!authToken || companionBusy) return;
+  companionBusy = true; render();
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/companions/unlock', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ kind, item_key: itemKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось открыть', 'cp_err');
+    companionsData = data.state;
+    if (data.showcase) lordShowcase = data.showcase;
+    if (typeof data.gold === 'number') state.gold = data.gold;
+    if (typeof data.ingots === 'number') state.ingots = data.ingots;
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    toast('Открыто! Теперь можно надеть.', 'cp_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'cp_net'); }
+  finally { companionBusy = false; render(); }
+}
+async function equipCompanion(kind, itemKey) {
+  if (!authToken || companionBusy) return;
+  companionBusy = true; render();
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/companions/equip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ kind, item_key: itemKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось надеть', 'cp_err');
+    companionsData = data.state;
+    if (data.showcase) lordShowcase = data.showcase;
+    toast('Экипировано!', 'cp_eq_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'cp_net'); }
+  finally { companionBusy = false; render(); }
+}
+async function upgradeCompanion(kind, itemKey) {
+  if (!authToken || companionBusy) return;
+  companionBusy = true; render();
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/companions/upgrade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ kind, item_key: itemKey })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось улучшить', 'cp_err');
+    companionsData = data.state;
+    if (data.showcase) lordShowcase = data.showcase;
+    if (typeof data.gold === 'number') state.gold = data.gold;
+    if (typeof data.ingots === 'number') state.ingots = data.ingots;
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    toast(`Улучшено до Ур.${data.level}!`, 'cp_up_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'cp_net'); }
+  finally { companionBusy = false; render(); }
+}
+
 // ===== ЗАЧАРОВАНИЕ 14 СЛОТОВ (Кузница -> Зачарование -> #city/forge/enchant/<slot_key>) =====
 async function fetchEnchants(forceRender = false) {
   if (!authToken) return;
@@ -6073,6 +6301,8 @@ async function submitAuth(e) {
     else fetchRunes();
     if (data.enchants) enchantsData = data.enchants;
     else fetchEnchants();
+    if (data.companions) companionsData = data.companions;
+    else fetchCompanions();
     if (data.showcase) lordShowcase = data.showcase;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
     $('authModal').hidden = true;
@@ -6110,6 +6340,7 @@ function logout(silent) {
   enchantsData = null;
   openEnchantSlot = null;
   lordShowcase = null;
+  companionsData = null;
   state = defaultState();
   openAuthModal('login');
   if (!silent) toast('Вы вышли из аккаунта', 'logout');
@@ -6153,6 +6384,8 @@ async function bootGame() {
     else fetchRunes();
     if (data.enchants) enchantsData = data.enchants;
     else fetchEnchants();
+    if (data.companions) companionsData = data.companions;
+    else fetchCompanions();
     if (data.showcase) lordShowcase = data.showcase;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
