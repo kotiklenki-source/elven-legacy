@@ -660,6 +660,10 @@ def calc_lord_power_from_stats(stats: dict[str, float]) -> int:
             + float(stats.get("atk", 0.0)) * 3.0
             + float(stats.get("armor", 0.0)) * 2.0
             + min(1.5, max(0.0, float(stats.get("crit", 0.0)))) * 40.0
+            + float(stats.get("execute_pct", 0.0)) * 18.0
+            + float(stats.get("double_strike_pct", 0.0)) * 28.0
+            + float(stats.get("evasion_pct", 0.0)) * 30.0
+            + float(stats.get("regen_pct", 0.0)) * 42.0
         )
     )
 
@@ -2745,6 +2749,9 @@ def _make_server_fighter(
         "lifesteal": fx.get("lifesteal", 0.0),
         "regen": fx.get("regen", 0.0),
         "ally_heal": fx.get("allyHeal", 0.0),
+        "execute": min(0.40, max(0.0, fx.get("execute", 0.0))),
+        "double_strike": min(0.28, max(0.0, fx.get("doubleStrike", 0.0))),
+        "evasion": min(0.25, max(0.0, fx.get("evasion", 0.0))),
         "side": side,
         "row": row,
         "rarity_rank": rarity_rank,
@@ -2817,6 +2824,10 @@ def compute_lord_stats(
         "crit_dmg_extra": _eff_levels(tr_crit) * 0.01 + float(tb.get("crit_dmg_lord") or 0),
         "armor_pen": float(tb.get("armor_pen_lord") or 0),
         "resilience": float(tb.get("resilience_lord") or 0),
+        "execute_pct": float(rn.get("execute_pct") or 0.0),
+        "double_strike_pct": float(rn.get("double_strike_pct") or 0.0),
+        "evasion_pct": float(rn.get("evasion_pct") or 0.0),
+        "regen_pct": float(rn.get("regen_pct") or 0.0),
     }
 
 
@@ -2841,10 +2852,13 @@ def build_player_tower_team(
     prof = save_obj.get("profile") or {}
     lord_name = (prof.get("lord_name") or "").strip() or "Эльфийский Лорд"
     lord_fx = {
-        "regen": 0.03,
+        "regen": 0.03 + min(0.12, float(ls.get("regen_pct") or 0.0) / 100.0),
         "critDmg": ls["crit_dmg_extra"],
         "armorPen": ls["armor_pen"],
         "resilience": ls["resilience"],
+        "execute": min(0.40, float(ls.get("execute_pct") or 0.0) / 100.0),
+        "doubleStrike": min(0.28, float(ls.get("double_strike_pct") or 0.0) / 100.0),
+        "evasion": min(0.25, float(ls.get("evasion_pct") or 0.0) / 100.0),
     }
     team = [
         _make_server_fighter(
@@ -3100,23 +3114,59 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                 if not alive_list(opp_group):
                     break
                 mates = alive_list(group)
+                regen_healed = 0
                 if f["regen"] > 0 and f["hp"] < f["max_hp"]:
+                    before_hp = f["hp"]
                     f["hp"] = min(float(f["max_hp"]), f["hp"] + f["max_hp"] * f["regen"])
+                    regen_healed = int(round(f["hp"] - before_hp))
                 if f["heal_aura"] > 0:
                     for m in mates:
                         if m["hp"] > 0:
                             m["hp"] = min(float(m["max_hp"]), m["hp"] + m["max_hp"] * f["heal_aura"])
-                shots = 1 + (1 if random.random() < f["double_shot"] else 0)
-                for shot_idx in range(shots):
+                # Основные удары (1 + double_shot лучников) + доп. удар от Руны Бури (55% урона)
+                shot_mults = [1.0]
+                if f["double_shot"] > 0 and random.random() < f["double_shot"]:
+                    shot_mults.append(1.0)
+                if f.get("double_strike", 0.0) > 0 and random.random() < f["double_strike"]:
+                    shot_mults.append(0.55)
+                for shot_idx, dmg_scale in enumerate(shot_mults):
                     if f["hp"] <= 0:
                         break
                     foes = alive_list(opp_group)
                     if not foes:
                         break
                     t = foes[0] if side == "a" else pick_target(foes, True)
-                    dmg = f["atk"] * (0.9 + random.random() * 0.2)
+                    # Руна Тени: шанс полностью уклониться от атаки
+                    if t.get("evasion", 0.0) > 0 and random.random() < t["evasion"]:
+                        ev = {
+                            "round": rnd,
+                            "attacker_uid": f["uid"],
+                            "attacker_name": f["name"],
+                            "attacker_side": att_side,
+                            "target_uid": t["uid"],
+                            "target_name": t["name"],
+                            "target_side": tgt_side,
+                            "damage": 0,
+                            "is_crit": False,
+                            "is_supercrit": False,
+                            "is_double": shot_idx > 0,
+                            "is_evaded": True,
+                            "is_execute": False,
+                            "regen_healed": regen_healed if shot_idx == 0 else 0,
+                            "killed": False,
+                            "reflect": 0,
+                            "attacker_hp": int(round(f["hp"])),
+                            "target_hp": int(round(t["hp"])),
+                        }
+                        events.append(ev)
+                        continue
+                    dmg = f["atk"] * (0.9 + random.random() * 0.2) * dmg_scale
                     if f["strong_vs"] and f["strong_vs"] == t["element"]:
                         dmg *= 1.5
+                    is_execute = False
+                    if f.get("execute", 0.0) > 0 and t["hp"] < t["max_hp"] * 0.35:
+                        dmg *= (1.0 + f["execute"])
+                        is_execute = True
                     eff_crit = max(0.0, f["crit"] - t["resilience"])
                     is_crit = False
                     is_supercrit = False
@@ -3161,7 +3211,10 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                         "damage": dmg_i,
                         "is_crit": is_crit,
                         "is_supercrit": is_supercrit,
-                        "is_double": shot_idx == 1,
+                        "is_double": shot_idx > 0,
+                        "is_evaded": False,
+                        "is_execute": is_execute,
+                        "regen_healed": regen_healed if shot_idx == 0 else 0,
                         "killed": t["hp"] <= 0,
                         "target_hp": int(round(max(0.0, t["hp"]))),
                         "attacker_hp": int(round(max(0.0, f["hp"]))),
@@ -3451,7 +3504,14 @@ async def api_tower_leaderboard(user: sqlite3.Row = Depends(get_current_user)):
 
 RUNE_MAX_LEVEL = 10
 RUNE_CRAFT_SHARDS_COST = 10
-RUNE_SOCKET_UNLOCK_LVLS = [10, 15, 20, 25, 30, 35]
+RUNE_SOCKET_UNLOCK_LVLS = [10, 15, 20, 25, 30, 35, 45, 55, 65, 75]
+RUNE_LATE_UNLOCK_LVL = 40
+RUNE_STAT_CAPS = {
+    "execute_pct": 40.0,
+    "double_strike_pct": 28.0,
+    "evasion_pct": 25.0,
+    "regen_pct": 12.0,
+}
 
 RUNE_RARITIES = {
     "common":    {"key": "common",    "name": "Обычная",     "color": "#94a3b8", "mult": 1.00, "weight": 55, "rank": 1, "base_dismantle": 4,  "cost_mult": 1.00},
@@ -3464,16 +3524,22 @@ RUNE_RARITIES = {
 RUNE_CRAFT_RARITIES = ["common", "rare", "epic", "legendary"]
 RUNE_RARITY_ORDER = ["common", "rare", "epic", "legendary", "mythic", "ancient"]
 
-# 6 типов рун строго по статам боевого движка Лорда (hp, atk, armor, crit_pct)
+# 6 базовых + 4 лейт-руны (открываются в ковке с Ур. 40+) строго по статам боевого движка Лорда
 RUNE_TYPES = {
-    "fury":     {"key": "fury",     "name": "Руна Ярости",    "short": "Ярость",    "base": {"atk": 22}},
-    "titan":    {"key": "titan",    "name": "Руна Титана",    "short": "Титан",     "base": {"hp": 190}},
-    "bastion":  {"key": "bastion",  "name": "Руна Бастиона",  "short": "Бастион",   "base": {"armor": 16}},
-    "falcon":   {"key": "falcon",   "name": "Руна Сокола",    "short": "Сокол",     "base": {"crit_pct": 2.5}},
-    "might":    {"key": "might",    "name": "Руна Мощи",      "short": "Мощь",      "base": {"atk": 13, "hp": 110}},
-    "guardian": {"key": "guardian", "name": "Руна Стойкости", "short": "Стойкость", "base": {"hp": 115, "armor": 10}},
+    "fury":          {"key": "fury",          "name": "Руна Ярости",    "short": "Ярость",    "base": {"atk": 22},               "late": False},
+    "titan":         {"key": "titan",         "name": "Руна Титана",    "short": "Титан",     "base": {"hp": 190},               "late": False},
+    "bastion":       {"key": "bastion",       "name": "Руна Бастиона",  "short": "Бастион",   "base": {"armor": 16},             "late": False},
+    "falcon":        {"key": "falcon",        "name": "Руна Сокола",    "short": "Сокол",     "base": {"crit_pct": 2.5},         "late": False},
+    "might":         {"key": "might",         "name": "Руна Мощи",      "short": "Мощь",      "base": {"atk": 13, "hp": 110},    "late": False},
+    "guardian":      {"key": "guardian",      "name": "Руна Стойкости", "short": "Стойкость", "base": {"hp": 115, "armor": 10},  "late": False},
+    "execute":       {"key": "execute",       "name": "Руна Палача",    "short": "Казнь",     "base": {"execute_pct": 1.6},      "late": True},
+    "double_strike": {"key": "double_strike", "name": "Руна Бури",      "short": "Буря",      "base": {"double_strike_pct": 1.0},"late": True},
+    "evasion":       {"key": "evasion",       "name": "Руна Тени",      "short": "Тень",      "base": {"evasion_pct": 0.9},      "late": True},
+    "regen":         {"key": "regen",         "name": "Руна Источника", "short": "Исток",     "base": {"regen_pct": 0.4},        "late": True},
 }
-RUNE_TYPE_ORDER = ["fury", "titan", "bastion", "falcon", "might", "guardian"]
+RUNE_BASE_TYPES = ["fury", "titan", "bastion", "falcon", "might", "guardian"]
+RUNE_LATE_TYPES = ["execute", "double_strike", "evasion", "regen"]
+RUNE_TYPE_ORDER = RUNE_BASE_TYPES + RUNE_LATE_TYPES
 
 
 class RuneCraftPayload(BaseModel):
@@ -3528,13 +3594,41 @@ def calc_rune_stats(rune_type: str, rarity: str, level: int) -> dict[str, float]
     rar = RUNE_RARITIES.get(rarity, RUNE_RARITIES["common"])
     lvl_mult = 1.0 + (max(1, int(level)) - 1) * 0.22
     m = rar["mult"] * lvl_mult
-    out = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+    out: dict[str, float] = {
+        "hp": 0,
+        "atk": 0,
+        "armor": 0,
+        "crit_pct": 0.0,
+        "execute_pct": 0.0,
+        "double_strike_pct": 0.0,
+        "evasion_pct": 0.0,
+        "regen_pct": 0.0,
+    }
+    pct_keys = {"crit_pct", "execute_pct", "double_strike_pct", "evasion_pct", "regen_pct"}
     for k, v in rt["base"].items():
-        if k == "crit_pct":
-            out["crit_pct"] = round(float(v) * m, 1)
+        if k in pct_keys:
+            val = round(float(v) * m, 1)
+            if k in RUNE_STAT_CAPS:
+                val = min(RUNE_STAT_CAPS[k], val)
+            out[k] = val
         else:
             out[k] = int(round(float(v) * m))
     return out
+
+
+def _rune_stats_power(stats: dict[str, float]) -> int:
+    return int(
+        round(
+            float(stats.get("hp", 0)) * 0.25
+            + float(stats.get("atk", 0)) * 3.0
+            + float(stats.get("armor", 0)) * 2.0
+            + (float(stats.get("crit_pct", 0.0)) / 100.0) * 40.0
+            + float(stats.get("execute_pct", 0.0)) * 18.0
+            + float(stats.get("double_strike_pct", 0.0)) * 28.0
+            + float(stats.get("evasion_pct", 0.0)) * 30.0
+            + float(stats.get("regen_pct", 0.0)) * 42.0
+        )
+    )
 
 
 def serialize_rune(row: sqlite3.Row) -> dict[str, Any]:
@@ -3545,7 +3639,7 @@ def serialize_rune(row: sqlite3.Row) -> dict[str, Any]:
     rar = RUNE_RARITIES.get(rarity, RUNE_RARITIES["common"])
     stats = calc_rune_stats(rtype, rarity, lvl)
     next_stats = calc_rune_stats(rtype, rarity, lvl + 1) if lvl < RUNE_MAX_LEVEL else None
-    stat_power = int(round(stats["hp"] * 0.25 + stats["atk"] * 3.0 + stats["armor"] * 2.0 + (stats["crit_pct"] / 100.0) * 40.0))
+    stat_power = _rune_stats_power(stats)
     return {
         "id": int(row["id"]),
         "rune_type": rtype,
@@ -3571,13 +3665,24 @@ def get_user_runes_totals(conn: sqlite3.Connection, user_id: int) -> dict[str, f
         "SELECT rune_type, rarity, level FROM user_runes WHERE user_id = ? AND socket_index IS NOT NULL",
         (user_id,),
     ).fetchall()
-    totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+    totals: dict[str, float] = {
+        "hp": 0,
+        "atk": 0,
+        "armor": 0,
+        "crit_pct": 0.0,
+        "execute_pct": 0.0,
+        "double_strike_pct": 0.0,
+        "evasion_pct": 0.0,
+        "regen_pct": 0.0,
+    }
     for r in rows:
         st = calc_rune_stats(r["rune_type"], r["rarity"], int(r["level"] or 1))
         totals["hp"] += int(st["hp"])
         totals["atk"] += int(st["atk"])
         totals["armor"] += int(st["armor"])
         totals["crit_pct"] = round(totals["crit_pct"] + float(st["crit_pct"]), 1)
+        for pk in ("execute_pct", "double_strike_pct", "evasion_pct", "regen_pct"):
+            totals[pk] = round(min(RUNE_STAT_CAPS[pk], totals[pk] + float(st.get(pk, 0.0))), 1)
     return totals
 
 
@@ -3638,6 +3743,9 @@ def get_user_runes_payload(
             "craft_cost_5": RUNE_CRAFT_SHARDS_COST * 5,
             "max_level": RUNE_MAX_LEVEL,
             "socket_unlock_levels": RUNE_SOCKET_UNLOCK_LVLS,
+            "late_unlock_level": RUNE_LATE_UNLOCK_LVL,
+            "late_unlocked": lord_lvl >= RUNE_LATE_UNLOCK_LVL,
+            "caps": RUNE_STAT_CAPS,
         },
         "server_time_ms": utc_now_ms(),
     }
@@ -3675,9 +3783,11 @@ async def api_runes_craft(payload: RuneCraftPayload, user: sqlite3.Row = Depends
             "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
             (cur_shards - cost_shards, user["id"]),
         )
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        craft_pool = RUNE_TYPE_ORDER if lord_lvl >= RUNE_LATE_UNLOCK_LVL else RUNE_BASE_TYPES
         crafted_ids = []
         for _ in range(cnt):
-            rtype = random.choice(RUNE_TYPE_ORDER)
+            rtype = random.choice(craft_pool)
             rar = _roll_rune_rarity()
             cur = conn.execute(
                 "INSERT INTO user_runes (user_id, rune_type, rarity, level, socket_index, created_at) VALUES (?, ?, ?, 1, NULL, ?)",
@@ -3698,7 +3808,7 @@ async def api_runes_craft(payload: RuneCraftPayload, user: sqlite3.Row = Depends
 async def api_runes_equip(payload: RuneEquipPayload, user: sqlite3.Row = Depends(get_current_user)):
     sock = int(payload.socket_index)
     if sock < 1 or sock > len(RUNE_SOCKET_UNLOCK_LVLS):
-        raise HTTPException(status_code=400, detail="Неверный номер рунического гнезда (1–6)")
+        raise HTTPException(status_code=400, detail=f"Неверный номер рунического гнезда (1–{len(RUNE_SOCKET_UNLOCK_LVLS)})")
 
     with get_db() as conn:
         urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
@@ -4029,19 +4139,21 @@ async def api_runes_merge_batch(payload: RuneMergeBatchPayload, user: sqlite3.Ro
     }
 
 
-# ============ ЗАЧАРОВАНИЕ 14 СЛОТОВ (привязано к слоту, накопительная цена в золотых слитках ingots) ============
-ENCHANT_MAX_TIER = 9
-ENCHANT_CRIT_CHANCE = 0.12  # 12% шанс получить бесплатный +1 бонусный ранг (при target_tier < 9)
+# ============ ЗАЧАРОВАНИЕ 14 СЛОТОВ (привязано к слоту, накопительная цена 1–9 в слитках + фикс 10 000 на 10 ранг) ============
+ENCHANT_MAX_TIER = 10
+ENCHANT_CRIT_CHANCE = 0.12  # 12% шанс получить бесплатный +1 бонусный ранг (строго при target_tier < 9, НЕ на 10-й ранг)
+ENCHANT_TIER10_COST = 10000
 ENCHANT_RANKS: list[dict[str, Any]] = [
-    {"tier": 1, "key": "junk",      "name": "Хлам",        "short": "Хлам",  "color": "#94a3b8", "hp": 20,   "atk": 3,   "armor": 2,   "total_cost": 50},
-    {"tier": 2, "key": "common",    "name": "Обычная",     "short": "Обыч.", "color": "#cbd5e1", "hp": 50,   "atk": 7,   "armor": 5,   "total_cost": 120},
-    {"tier": 3, "key": "uncommon",  "name": "Необычная",   "short": "Необ.", "color": "#4ade80", "hp": 100,  "atk": 14,  "armor": 10,  "total_cost": 240},
-    {"tier": 4, "key": "rare",      "name": "Редкая",      "short": "Редк.", "color": "#38bdf8", "hp": 180,  "atk": 25,  "armor": 18,  "total_cost": 420},
-    {"tier": 5, "key": "epic",      "name": "Эпическая",   "short": "Эпич.", "color": "#c084fc", "hp": 300,  "atk": 42,  "armor": 30,  "total_cost": 700},
-    {"tier": 6, "key": "legendary", "name": "Легендарная", "short": "Лег.",  "color": "#facc15", "hp": 500,  "atk": 70,  "armor": 50,  "total_cost": 1150},
-    {"tier": 7, "key": "mythic",    "name": "Мифическая",  "short": "Миф.",  "color": "#f43f5e", "hp": 850,  "atk": 120, "armor": 85,  "total_cost": 1850},
-    {"tier": 8, "key": "ancient",   "name": "Древняя",     "short": "Древ.", "color": "#22d3ee", "hp": 1400, "atk": 200, "armor": 140, "total_cost": 2900},
-    {"tier": 9, "key": "celestial", "name": "Небесная",    "short": "Неб.",  "color": "#fef08a", "hp": 2200, "atk": 320, "armor": 220, "total_cost": 4500},
+    {"tier": 1,  "key": "junk",       "name": "Хлам",        "short": "Хлам",  "color": "#94a3b8", "hp": 20,   "atk": 3,    "armor": 2,   "total_cost": 50,    "fixed_cost": False},
+    {"tier": 2,  "key": "common",     "name": "Обычная",     "short": "Обыч.", "color": "#cbd5e1", "hp": 50,   "atk": 7,    "armor": 5,   "total_cost": 120,   "fixed_cost": False},
+    {"tier": 3,  "key": "uncommon",   "name": "Необычная",   "short": "Необ.", "color": "#4ade80", "hp": 100,  "atk": 14,   "armor": 10,  "total_cost": 240,   "fixed_cost": False},
+    {"tier": 4,  "key": "rare",       "name": "Редкая",      "short": "Редк.", "color": "#38bdf8", "hp": 180,  "atk": 25,   "armor": 18,  "total_cost": 420,   "fixed_cost": False},
+    {"tier": 5,  "key": "epic",       "name": "Эпическая",   "short": "Эпич.", "color": "#c084fc", "hp": 300,  "atk": 42,   "armor": 30,  "total_cost": 700,   "fixed_cost": False},
+    {"tier": 6,  "key": "legendary",  "name": "Легендарная", "short": "Лег.",  "color": "#facc15", "hp": 500,  "atk": 70,   "armor": 50,  "total_cost": 1150,  "fixed_cost": False},
+    {"tier": 7,  "key": "mythic",     "name": "Мифическая",  "short": "Миф.",  "color": "#f43f5e", "hp": 850,  "atk": 120,  "armor": 85,  "total_cost": 1850,  "fixed_cost": False},
+    {"tier": 8,  "key": "ancient",    "name": "Древняя",     "short": "Древ.", "color": "#22d3ee", "hp": 1400, "atk": 200,  "armor": 140, "total_cost": 2900,  "fixed_cost": False},
+    {"tier": 9,  "key": "celestial",  "name": "Небесная",    "short": "Неб.",  "color": "#fef08a", "hp": 2200, "atk": 320,  "armor": 220, "total_cost": 4500,  "fixed_cost": False},
+    {"tier": 10, "key": "primordial", "name": "Первородная", "short": "Перв.", "color": "#fffbeb", "hp": 7700, "atk": 1120, "armor": 770, "total_cost": 10000, "fixed_cost": True},
 ]
 ENCHANT_RANK_BY_TIER: dict[int, dict[str, Any]] = {r["tier"]: r for r in ENCHANT_RANKS}
 ENCHANT_TOTAL_COST: dict[int, int] = {0: 0, **{r["tier"]: r["total_cost"] for r in ENCHANT_RANKS}}
@@ -4171,16 +4283,23 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
         if target_tier <= cur_tier:
             raise HTTPException(status_code=400, detail="Этот или более высокий ранг уже открыт для слота")
 
-        cost = ENCHANT_TOTAL_COST[target_tier] - ENCHANT_TOTAL_COST[cur_tier]
+        if target_tier == 10:
+            if cur_tier < 9:
+                raise HTTPException(status_code=400, detail="Для ранга Первородная (10) сначала нужен ранг Небесная (9)")
+            cost = ENCHANT_TIER10_COST
+        else:
+            cost = ENCHANT_TOTAL_COST[target_tier] - ENCHANT_TOTAL_COST[cur_tier]
+
         cur_ingots = int(save_obj.get("ingots") or 0)
         if cur_ingots < cost:
             raise HTTPException(status_code=400, detail=f"Недостаточно золотых слитков (нужно {cost})")
 
         is_crit = False
         final_tier = target_tier
-        if target_tier < ENCHANT_MAX_TIER and random.random() < ENCHANT_CRIT_CHANCE:
+        # Крит-прок работает строго для рангов 1..8 (в 10-й ранг критом попасть нельзя!)
+        if target_tier < 9 and random.random() < ENCHANT_CRIT_CHANCE:
             is_crit = True
-            final_tier = min(ENCHANT_MAX_TIER, target_tier + 1)
+            final_tier = min(9, target_tier + 1)
 
         pow_before = calc_lord_power_from_stats(compute_lord_stats(conn, user["id"], save_obj, lord_lvl))
 

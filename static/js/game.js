@@ -466,7 +466,7 @@ function leagueOf(t) {
 }
 
 function emptyFx() {
-  return { critDmg: 0, doubleShot: 0, armorPen: 0, atkPct: 0, hpPct: 0, thorns: 0, dmgReduce: 0, healAura: 0, critChance: 0, lifesteal: 0, regen: 0, allyHeal: 0, resilience: 0 };
+  return { critDmg: 0, doubleShot: 0, doubleStrike: 0, execute: 0, evasion: 0, armorPen: 0, atkPct: 0, hpPct: 0, thorns: 0, dmgReduce: 0, healAura: 0, critChance: 0, lifesteal: 0, regen: 0, allyHeal: 0, resilience: 0 };
 }
 function addFx(fx, o) { for (const k in o) fx[k] = (fx[k] || 0) + o[k]; }
 function cardFx(unit, card) {
@@ -491,7 +491,9 @@ function makeFighter(unit, element, hp, atk, armor, crit, fx, uid) {
     maxHp, hp: maxHp, atk: Math.round(atk * (1 + fx.atkPct)), armor: Math.round(armor),
     crit: Math.max(0, crit + fx.critChance), critDmg: 1.5 + fx.critDmg,
     resilience: Math.max(0, fx.resilience || 0),
-    doubleShot: fx.doubleShot, armorPen: fx.armorPen, thorns: fx.thorns,
+    doubleShot: fx.doubleShot, doubleStrike: Math.min(0.28, fx.doubleStrike || 0),
+    execute: Math.min(0.40, fx.execute || 0), evasion: Math.min(0.25, fx.evasion || 0),
+    armorPen: fx.armorPen, thorns: fx.thorns,
     dmgReduce: Math.min(0.75, fx.dmgReduce), healAura: fx.healAura,
     lifesteal: fx.lifesteal, regen: fx.regen, allyHeal: fx.allyHeal
   };
@@ -539,7 +541,7 @@ function lordEquipTotals() {
   return (lordEquip && lordEquip.totals) || { hp: 0, atk: 0, armor: 0, crit_pct: 0 };
 }
 function lordRuneTotals() {
-  return (runesData && runesData.totals) || { hp: 0, atk: 0, armor: 0, crit_pct: 0 };
+  return (runesData && runesData.totals) || { hp: 0, atk: 0, armor: 0, crit_pct: 0, execute_pct: 0, double_strike_pct: 0, evasion_pct: 0, regen_pct: 0 };
 }
 function lordEnchantTotals() {
   return (enchantsData && enchantsData.totals) || { hp: 0, atk: 0, armor: 0 };
@@ -556,7 +558,10 @@ function buildLord() {
   const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0) + tb.armor_lord;
   const crit = 0.08 + tr.crit * 0.002 + ((eq.crit_pct || 0) + (rn.crit_pct || 0)) / 100;
   const fx = emptyFx();
-  fx.regen = 0.03;
+  fx.regen = 0.03 + Math.min(0.12, Number(rn.regen_pct || 0) / 100);
+  fx.execute = Math.min(0.40, Number(rn.execute_pct || 0) / 100);
+  fx.doubleStrike = Math.min(0.28, Number(rn.double_strike_pct || 0) / 100);
+  fx.evasion = Math.min(0.25, Number(rn.evasion_pct || 0) / 100);
   fx.critDmg = effLevels(tr.crit) * 0.01 + tb.crit_dmg_lord;
   fx.armorPen = tb.armor_pen_lord;
   fx.resilience = tb.resilience_lord + (av.el === 'frost' ? 0.12 : 0);
@@ -648,12 +653,20 @@ function weightedPick(list) {
   return list[list.length - 1];
 }
 
-function strike(f, t, B, second) {
+function strike(f, t, B, second, dmgScale) {
   const mates = alive(f.side === 'a' ? B.allies : B.enemies);
-  let d = f.atk * (0.9 + Math.random() * 0.2), tags = '';
+  if (t.evasion > 0 && Math.random() < t.evasion) {
+    if (B) B.lastFx = { attackerUid: f.uid, targetUid: t.uid, damage: 0, isCrit: false };
+    return `<span style="color:${f.side === 'a' ? '#86efac' : '#fca5a5'}">${f.name}</span> → ${t.name}: <b style="color:#38bdf8">Уклонение!</b>`;
+  }
+  let d = f.atk * (0.9 + Math.random() * 0.2) * (dmgScale || 1), tags = '';
   if (f.side === 'a' && B.rageOn) d *= 1.35;
   if (f.strongVs && f.strongVs === t.element && !(f.side === 'e' && B.opts.enemyNoCounter)) {
     d *= 1.5; tags += ' 🔺стихия';
+  }
+  if (f.execute > 0 && t.hp < t.maxHp * 0.35) {
+    d *= (1 + f.execute);
+    tags += ' <span style="color:#f43f5e">Казнь</span>';
   }
   /* Эффективный шанс крита с учётом Стойкости (антикрит) цели */
   const effCrit = Math.max(0, (f.crit || 0) - (t.resilience || 0));
@@ -711,8 +724,10 @@ function* roundGen(B) {
       const mates = alive(group);
       if (f.regen && f.hp < f.maxHp) f.hp = Math.min(f.maxHp, f.hp + f.maxHp * f.regen);
       if (f.healAura) mates.forEach(m => m.hp = Math.min(m.maxHp, m.hp + m.maxHp * f.healAura));
-      const shots = 1 + (Math.random() < f.doubleShot ? 1 : 0);
-      for (let k = 0; k < shots && f.hp > 0; k++) {
+      const shotMults = [1];
+      if (f.doubleShot && Math.random() < f.doubleShot) shotMults.push(1);
+      if (f.doubleStrike && Math.random() < f.doubleStrike) shotMults.push(0.55);
+      for (let k = 0; k < shotMults.length && f.hp > 0; k++) {
         const foes = alive(side === 'a' ? B.enemies : B.allies);
         if (!foes.length) break;
         let t;
@@ -723,7 +738,7 @@ function* roundGen(B) {
           const front = foes.filter(x => x.row === 'front');
           t = weightedPick(front.length ? front : foes);
         }
-        yield { text: strike(f, t, B, k === 1) };
+        yield { text: strike(f, t, B, k > 0, shotMults[k]) };
       }
     }
   }
@@ -4868,12 +4883,16 @@ async function sweepTower(paid) {
 function runeStoneSvg(runeType, color, lg) {
   const c = color || '#94a3b8';
   const glyphs = {
-    fury:     '<path d="M16 5 L22 14 L18 14 L21 26 L11 16 L15 16 Z" fill="' + c + '"/>',
-    titan:    '<path d="M16 5 L24 10 L24 20 L16 27 L8 20 L8 10 Z M16 10 L16 22 M11 14 L21 14" stroke="' + c + '" stroke-width="2.2" fill="none" stroke-linejoin="round"/>',
-    bastion:  '<path d="M16 5 L24 9 V17 C24 22 20 25 16 27 C12 25 8 22 8 17 V9 Z" stroke="' + c + '" stroke-width="2.2" fill="' + c + '22"/><path d="M16 10 V22" stroke="' + c + '" stroke-width="2"/>',
-    falcon:   '<circle cx="16" cy="16" r="8" stroke="' + c + '" stroke-width="2" fill="none"/><circle cx="16" cy="16" r="2.8" fill="' + c + '"/><path d="M16 5 V9 M16 23 V27 M5 16 H9 M23 16 H27" stroke="' + c + '" stroke-width="2"/>',
-    might:    '<path d="M16 4 L25 16 L16 28 L7 16 Z" stroke="' + c + '" stroke-width="2" fill="' + c + '24"/><path d="M16 9 L20 16 L16 23 L12 16 Z" fill="' + c + '"/>',
-    guardian: '<path d="M9 8 H23 V18 L16 26 L9 18 Z" stroke="' + c + '" stroke-width="2" fill="' + c + '22"/><path d="M12 14 H20 M16 10 V20" stroke="' + c + '" stroke-width="2"/>'
+    fury:          '<path d="M16 5 L22 14 L18 14 L21 26 L11 16 L15 16 Z" fill="' + c + '"/>',
+    titan:         '<path d="M16 5 L24 10 L24 20 L16 27 L8 20 L8 10 Z M16 10 L16 22 M11 14 L21 14" stroke="' + c + '" stroke-width="2.2" fill="none" stroke-linejoin="round"/>',
+    bastion:       '<path d="M16 5 L24 9 V17 C24 22 20 25 16 27 C12 25 8 22 8 17 V9 Z" stroke="' + c + '" stroke-width="2.2" fill="' + c + '22"/><path d="M16 10 V22" stroke="' + c + '" stroke-width="2"/>',
+    falcon:        '<circle cx="16" cy="16" r="8" stroke="' + c + '" stroke-width="2" fill="none"/><circle cx="16" cy="16" r="2.8" fill="' + c + '"/><path d="M16 5 V9 M16 23 V27 M5 16 H9 M23 16 H27" stroke="' + c + '" stroke-width="2"/>',
+    might:         '<path d="M16 4 L25 16 L16 28 L7 16 Z" stroke="' + c + '" stroke-width="2" fill="' + c + '24"/><path d="M16 9 L20 16 L16 23 L12 16 Z" fill="' + c + '"/>',
+    guardian:      '<path d="M9 8 H23 V18 L16 26 L9 18 Z" stroke="' + c + '" stroke-width="2" fill="' + c + '22"/><path d="M12 14 H20 M16 10 V20" stroke="' + c + '" stroke-width="2"/>',
+    execute:       '<path d="M9 7 L23 25 M23 7 L9 25" stroke="' + c + '" stroke-width="2.3" stroke-linecap="round"/><path d="M16 5 L20 12 L16 15 L12 12 Z" fill="' + c + '"/>',
+    double_strike: '<path d="M10 7 L16 15 L12 15 L17 25 M17 7 L23 15 L19 15 L24 25" stroke="' + c + '" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+    evasion:       '<path d="M7 18 C11 10 21 10 25 18 C21 15 11 15 7 18 Z" fill="' + c + '33" stroke="' + c + '" stroke-width="2"/><path d="M9 22 C13 18 19 18 23 22" stroke="' + c + '" stroke-width="1.8" fill="none"/>',
+    regen:         '<path d="M16 6 C16 6 23 14 23 19 C23 23 20 26 16 26 C12 26 9 23 9 19 C9 14 16 6 16 6 Z" fill="' + c + '28" stroke="' + c + '" stroke-width="2"/><path d="M16 14 V22 M12 18 H20" stroke="' + c + '" stroke-width="2"/>'
   };
   return `<svg class="rune-svg ${lg ? 'lg' : ''}" viewBox="0 0 32 32" data-rune-type="${escHtml(runeType || 'fury')}" aria-hidden="true">
     <polygon points="16,2 28,9 28,23 16,30 4,23 4,9" fill="#0d1320" stroke="${c}" stroke-width="1.6"/>
@@ -4886,17 +4905,26 @@ function fmtRuneStatsShort(st) {
     st.hp ? `+${fmt(st.hp)} HP` : '',
     st.atk ? `+${fmt(st.atk)} АТК` : '',
     st.armor ? `+${st.armor} Бр.` : '',
-    st.crit_pct ? `+${Number(st.crit_pct).toFixed(1)}% Кр.` : ''
+    st.crit_pct ? `+${Number(st.crit_pct).toFixed(1)}% Кр.` : '',
+    st.execute_pct ? `+${Number(st.execute_pct).toFixed(1)}% Казнь` : '',
+    st.double_strike_pct ? `+${Number(st.double_strike_pct).toFixed(1)}% Дв.уд.` : '',
+    st.evasion_pct ? `+${Number(st.evasion_pct).toFixed(1)}% Укл.` : '',
+    st.regen_pct ? `+${Number(st.regen_pct).toFixed(1)}% Рег.` : ''
   ].filter(Boolean).join(' · ');
 }
 function fmtRuneStatsRich(st) {
   if (!st) return '<span class="muted">Нет бонусов</span>';
-  return [
+  const parts = [
     st.hp ? `<span class="inline-token">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(st.hp)}</b></span>` : '',
     st.atk ? `<span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(st.atk)}</b></span>` : '',
     st.armor ? `<span class="inline-token">${gIcon('battle/defense.webp', 'sm')} <b>+${st.armor}</b></span>` : '',
-    st.crit_pct ? `<span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} <b>+${Number(st.crit_pct).toFixed(1)}%</b></span>` : ''
-  ].filter(Boolean).join(' ');
+    st.crit_pct ? `<span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} <b>+${Number(st.crit_pct).toFixed(1)}%</b></span>` : '',
+    st.execute_pct ? `<span class="inline-token" style="color:#fb7185"><b>+${Number(st.execute_pct).toFixed(1)}% Казнь</b></span>` : '',
+    st.double_strike_pct ? `<span class="inline-token" style="color:#fde047">${gIcon('battle/double_strike.webp', 'sm')} <b>+${Number(st.double_strike_pct).toFixed(1)}%</b></span>` : '',
+    st.evasion_pct ? `<span class="inline-token" style="color:#38bdf8"><b>+${Number(st.evasion_pct).toFixed(1)}% Укл.</b></span>` : '',
+    st.regen_pct ? `<span class="inline-token" style="color:#4ade80"><b>+${Number(st.regen_pct).toFixed(1)}% Рег.</b></span>` : ''
+  ].filter(Boolean);
+  return parts.length ? parts.join(' ') : '<span class="muted">Нет бонусов</span>';
 }
 // ===== ЗАЧАРОВАНИЕ 14 СЛОТОВ (Кузница -> Зачарование -> #city/forge/enchant/<slot_key>) =====
 async function fetchEnchants(forceRender = false) {
@@ -4934,7 +4962,7 @@ function renderForgeEnchants() {
   const slots = ed.slots || [];
 
   const cardsHtml = slots.map(s => {
-    const isMax = Number(s.tier) >= 9;
+    const isMax = Number(s.tier) >= 10;
     const stTxt = s.tier > 0
       ? `+${fmt(s.stats.hp)} HP · +${fmt(s.stats.atk)} АТК · +${fmt(s.stats.armor)} Бр.`
       : 'Нет бонусов (выберите ранг)';
@@ -5000,17 +5028,21 @@ function renderEnchantSlotPage(slotKey) {
   const cardsHtml = ranks.map(r => {
     const isPassed = r.tier < curTier;
     const isCurrent = r.tier === curTier;
-    const cost = Math.max(0, Number(r.total_cost) - curTotalCost);
+    const isFixed10 = r.tier === 10 || !!r.fixed_cost;
+    const locked10 = r.tier === 10 && curTier < 9;
+    const cost = isFixed10 ? Number(r.total_cost) : Math.max(0, Number(r.total_cost) - curTotalCost);
     const deltaPow = Math.max(0, Number(r.power || 0) - curPow);
-    const canBuy = !isPassed && !isCurrent && ingots >= cost && !enchantBusy;
+    const canBuy = !isPassed && !isCurrent && !locked10 && ingots >= cost && !enchantBusy;
     const cardCls = `ench-rank-card tier-${r.tier}${isCurrent ? ' current' : ''}${isPassed ? ' passed' : ''}`;
     let btnHtml = '';
     if (isCurrent) {
       btnHtml = `<span class="b-lvl" style="border-color:${r.color};color:${r.color};text-align:center;width:100%">Текущий</span>`;
     } else if (isPassed) {
       btnHtml = `<span class="b-lvl max" style="text-align:center;width:100%">Пройдено</span>`;
+    } else if (locked10) {
+      btnHtml = `<button type="button" class="btn btn-ghost btn-sm" style="margin:0;width:100%;padding:5px 4px;font-size:.63rem" disabled>Нужен ранг Небесная (9)</button>`;
     } else {
-      const strikeHtml = curTier > 0 ? `<span class="ench-strike">${fmt(r.total_cost)}</span>` : '';
+      const strikeHtml = (!isFixed10 && curTier > 0) ? `<span class="ench-strike">${fmt(r.total_cost)}</span>` : '';
       btnHtml = `
         <button type="button" class="btn btn-gold btn-sm" style="margin:0;width:100%;padding:5px 4px;font-size:.7rem" ${canBuy ? '' : 'disabled'} onclick="upgradeSlotEnchant('${slot.slot_key}', ${r.tier})">
           <span class="inline-token">Купить · ${strikeHtml}${fmt(cost)} ${gIcon('resources/gold_bars.webp', 'sm')}</span>
@@ -5117,7 +5149,7 @@ function setRuneFilter(rar) {
 }
 function getFilteredSortedRunes(inv) {
   const list = (inv || []).filter(r => runeRarityFilter === 'all' || r.rarity === runeRarityFilter);
-  const typeOrder = { fury: 1, titan: 2, bastion: 3, falcon: 4, might: 5, guardian: 6 };
+  const typeOrder = { fury: 1, titan: 2, bastion: 3, falcon: 4, might: 5, guardian: 6, execute: 7, double_strike: 8, evasion: 9, regen: 10 };
   return list.slice().sort((a, b) => {
     if (runeSort === 'level') {
       return (b.level - a.level) || (b.rarity_rank - a.rarity_rank) || (b.power - a.power) || (b.id - a.id);
@@ -5158,10 +5190,13 @@ function renderHeroRunes() {
   const socketsHtml = sockets.map(s => {
     if (!s.unlocked) {
       return `
-        <button type="button" class="rune-socket locked" onclick="toast('Гнездо ${s.socket_index} откроется на ${s.unlock_level} уровне Лорда','rn_lock_${s.socket_index}')">
+        <button type="button" class="rune-socket locked" onclick="toast('Гнездо #${s.socket_index} откроется на ${s.unlock_level} уровне Лорда','rn_lock_${s.socket_index}')">
           <span class="rune-socket-num">#${s.socket_index}</span>
-          ${gIcon('talents/node_locked.webp', 'md')}
-          <span class="rune-socket-name">Ур. ${s.unlock_level}</span>
+          ${gIcon('talents/node_locked.webp', 'sm')}
+          <div class="rune-socket-info">
+            <span class="rune-socket-name muted">Закрыто</span>
+            <span class="rune-socket-stat">Откроется на Ур. ${s.unlock_level}</span>
+          </div>
         </button>`;
     }
     if (s.rune) {
@@ -5171,15 +5206,20 @@ function renderHeroRunes() {
           <span class="rune-socket-num">#${s.socket_index}</span>
           <span class="rune-socket-lvl">Ур.${r.level}</span>
           ${runeStoneSvg(r.rune_type, r.rarity_color, false)}
-          <span class="rune-socket-name" style="color:${r.rarity_color}">${escHtml(r.short)}</span>
-          <span class="rune-socket-stat">${fmtRuneStatsShort(r.stats)}</span>
+          <div class="rune-socket-info">
+            <span class="rune-socket-name" style="color:${r.rarity_color}">${escHtml(r.short)}</span>
+            <span class="rune-socket-stat">${fmtRuneStatsShort(r.stats)}</span>
+          </div>
         </button>`;
     }
     return `
       <button type="button" class="rune-socket" onclick="runeModalSocket=${s.socket_index};toast('Выбери руну в инвентаре ниже, чтобы вставить в гнездо #${s.socket_index}','rn_emp_${s.socket_index}')">
         <span class="rune-socket-num">#${s.socket_index}</span>
-        <span style="font-size:1.2rem;color:#475569;line-height:1">+</span>
-        <span class="rune-socket-name muted">Пусто</span>
+        <span style="font-size:1.15rem;color:#475569;line-height:1;width:28px;text-align:center">+</span>
+        <div class="rune-socket-info">
+          <span class="rune-socket-name muted">Пусто</span>
+          <span class="rune-socket-stat">Нажми, чтобы вставить</span>
+        </div>
       </button>`;
   }).join('');
 
@@ -5234,7 +5274,7 @@ function renderHeroRunes() {
 
     <div class="panel" style="padding:9px 10px">
       <div class="b-head" style="margin-bottom:5px">
-        <b class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Рунические гнёзда (6)</b>
+        <b class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Рунические гнёзда (${sockets.length})</b>
         <span class="pow-delta pos">+${fmt(rd.runes_power_bonus || 0)} Силы</span>
       </div>
       <div style="font-size:.73rem;margin-bottom:8px;display:flex;flex-wrap:wrap;gap:5px 9px">
@@ -5245,7 +5285,7 @@ function renderHeroRunes() {
         <b style="font-size:.8rem">Ковка рун</b>
         <span class="muted" style="font-size:.66rem">Обыч. 55% · Редк. 28% · Эпич. 13% · Лег. 4%</span>
       </div>
-      <div class="muted" style="font-size:.64rem;margin-bottom:4px">Миф. и Древ. — только слиянием</div>
+      <div class="muted" style="font-size:.63rem;margin-bottom:4px">Миф. и Древ. — только слиянием · ${cfg.late_unlocked ? '<span style="color:#4ade80">Лейт-руны (Казнь, Буря, Тень, Исток) открыты!</span>' : `Лейт-руны открываются с Ур. ${cfg.late_unlock_level || 40}`}</div>
       <div class="rune-craft-row">
         <button type="button" class="btn btn-patrol-start btn-sm" style="margin:0" ${can1 ? '' : 'disabled'} onclick="craftRunes(1)">
           <span class="inline-token">Создать руну (${cfg.craft_cost_1} ${gIcon('resources/rune_shards.webp', 'sm')})</span>

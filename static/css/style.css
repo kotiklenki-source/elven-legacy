@@ -500,15 +500,16 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .pow-delta.pos { color: #4ade80; background: rgba(34,197,94,.16); border: 1px solid rgba(34,197,94,.45); }
 .pow-delta.neg { color: #fca5a5; background: rgba(239,68,68,.16); border: 1px solid rgba(239,68,68,.45); }
 .pow-delta.zero { color: #94a3b8; background: rgba(148,163,184,.14); border: 1px solid rgba(148,163,184,.35); }
-.rune-sockets-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px; }
-.rune-socket { position: relative; background: #0a0e17; border: 1.5px solid var(--border); border-radius: 11px; padding: 8px 6px; min-height: 86px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; color: var(--text); text-align: center; min-width: 0; transition: border-color .15s, transform .1s; }
+.rune-sockets-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+.rune-socket { position: relative; background: #0a0e17; border: 1.5px solid var(--border); border-radius: 10px; padding: 6px 7px; min-height: 52px; display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 7px; cursor: pointer; color: var(--text); text-align: left; min-width: 0; transition: border-color .15s, transform .1s; }
 .rune-socket:active { transform: scale(.97); }
 .rune-socket.locked { opacity: .62; border-style: dashed; }
 .rune-socket.filled { background: linear-gradient(180deg, rgba(16,185,129,.08), #0a0e17 70%); }
-.rune-socket-lvl { position: absolute; top: 3px; right: 4px; font-size: .58rem; font-weight: 800; background: rgba(9,11,16,.88); color: #fde047; padding: 0 4px; border-radius: 4px; }
-.rune-socket-num { position: absolute; top: 3px; left: 5px; font-size: .56rem; color: var(--muted); font-weight: 700; }
-.rune-socket-name { font-size: .68rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.rune-socket-stat { font-size: .62rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.rune-socket-lvl { position: absolute; top: 3px; right: 4px; font-size: .56rem; font-weight: 800; background: rgba(9,11,16,.88); color: #fde047; padding: 0 4px; border-radius: 4px; }
+.rune-socket-num { position: absolute; top: 2px; left: 4px; font-size: .52rem; color: var(--muted); font-weight: 700; }
+.rune-socket-info { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.rune-socket-name { font-size: .69rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.rune-socket-stat { font-size: .61rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .rune-svg { width: 30px; height: 30px; display: block; flex-shrink: 0; }
 .rune-svg.lg { width: 42px; height: 42px; }
 .rune-craft-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 6px; }
@@ -517,8 +518,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rune-inv-card:active { transform: scale(.98); }
 .rune-inv-card b { display: block; font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rune-inv-card small { display: block; font-size: .64rem; color: #cbd5e1; line-height: 1.25; }
-.rune-socket-picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 7px 0; }
-.rune-socket-pick { background: #0c111b; border: 1px solid var(--border); border-radius: 8px; padding: 5px 4px; font-size: .66rem; color: var(--text); cursor: pointer; text-align: center; }
+.rune-socket-picks { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; margin: 7px 0; }
+.rune-socket-pick { background: #0c111b; border: 1px solid var(--border); border-radius: 7px; padding: 4px 2px; font-size: .61rem; color: var(--text); cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rune-socket-pick.active { border-color: #10b981; background: rgba(16,185,129,.16); color: #6ee7b7; font-weight: 800; }
 .rune-socket-pick:disabled { opacity: .42; cursor: not-allowed; }
 .rune-sort-row { display: inline-flex; gap: 4px; flex-wrap: nowrap; }
@@ -555,6 +556,7 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .ench-rank-card.current { background: linear-gradient(135deg, rgba(16,185,129,.14), #0a0e17 78%); }
 .ench-rank-card.passed { opacity: .62; }
 .ench-rank-card.tier-9, .ench-card.tier-9 { border-color: #fef08a !important; box-shadow: 0 0 13px rgba(254,240,138,.32), inset 0 0 10px rgba(250,204,21,.12); }
+.ench-rank-card.tier-10, .ench-card.tier-10 { border-color: #fffbeb !important; box-shadow: 0 0 16px rgba(254,243,199,.55), 0 0 6px rgba(250,204,21,.45), inset 0 0 14px rgba(254,249,195,.18); background: linear-gradient(135deg, rgba(254,243,199,.18), rgba(250,204,21,.08) 55%, #0a0e17 95%); }
 .ench-strike { text-decoration: line-through; opacity: .65; font-size: .61rem; margin-right: 3px; }
 .ench-crit-toast { border-color: #facc15 !important; background: linear-gradient(135deg, #422006, #1c1917) !important; color: #fef08a !important; box-shadow: 0 4px 18px rgba(250,204,21,.45) !important; }
 .forge-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin-bottom: 10px; }
