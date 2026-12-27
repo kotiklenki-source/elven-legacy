@@ -520,3 +520,12 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rune-socket-pick { background: #0c111b; border: 1px solid var(--border); border-radius: 8px; padding: 5px 4px; font-size: .66rem; color: var(--text); cursor: pointer; text-align: center; }
 .rune-socket-pick.active { border-color: #10b981; background: rgba(16,185,129,.16); color: #6ee7b7; font-weight: 800; }
 .rune-socket-pick:disabled { opacity: .42; cursor: not-allowed; }
+.rune-sort-row { display: inline-flex; gap: 4px; flex-wrap: nowrap; }
+.rune-sort-btn { background: #0c111b; border: 1px solid var(--border); border-radius: 7px; padding: 3px 7px; font-size: .64rem; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.rune-sort-btn.active { border-color: #10b981; color: #6ee7b7; background: rgba(16,185,129,.14); }
+.rune-filter-bar { display: flex; gap: 5px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.rune-filter-bar::-webkit-scrollbar { display: none; }
+.rune-filter-chip { flex: 0 0 auto; background: #0c111b; border: 1px solid var(--border); border-radius: 999px; padding: 4px 9px; font-size: .68rem; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.rune-filter-chip.active { border-color: #facc15; color: #fef08a; background: rgba(250,204,21,.14); }
+.btn-merge { background: linear-gradient(135deg, #7c3aed, #a855f7); color: #fff; border: 1px solid #c084fc; }
+.btn-merge:disabled { opacity: .45; cursor: not-allowed; }

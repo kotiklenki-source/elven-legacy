@@ -2589,9 +2589,8 @@ async def dig_mines(user: sqlite3.Row = Depends(get_current_user)):
     }
 
 
-# ===================== БАШНЯ ИСПЫТАНИЙ (50 ЭТАЖЕЙ) =====================
+# ===================== БАШНЯ ИСПЫТАНИЙ 2.0 (БЕСКОНЕЧНАЯ) =====================
 
-TOWER_MAX_FLOOR = 50
 TOWER_DAILY_DEFEAT_TRIES = 3
 TOWER_PAID_SWEEP_MAX = 2
 TOWER_PAID_SWEEP_COSTS = [20, 40]
@@ -2883,34 +2882,52 @@ def build_player_tower_team(
 
 
 def tower_floor_target_power(floor: int) -> int:
-    f = max(1, min(TOWER_MAX_FLOOR, int(floor)))
-    base = 2300.0 * (1.124 ** (f - 1)) + 165.0 * ((f - 1) ** 1.72)
+    """Бесконечная плавная кривая силы: ~2200 -> ~6900 (эт. 1-10), далее +6.2%/этаж (с мягким сглаживанием >150 эт. от переполнения), Босс +14% каждые 5 этажей."""
+    f = max(1, int(floor))
+    if f <= 150:
+        base = 2200.0 * (1.062 ** (f - 1)) + 260.0 * (f - 1)
+    elif f <= 300:
+        b150 = 2200.0 * (1.062 ** 149) + 260.0 * 149
+        base = b150 * (1.03 ** (f - 150))
+    else:
+        b150 = 2200.0 * (1.062 ** 149) + 260.0 * 149
+        b300 = b150 * (1.03 ** 150)
+        base = b300 * (1.012 ** min(f - 300, 1500))
     if f % 5 == 0:
-        base *= 1.25
+        base *= 1.14
     return int(round(base))
 
 
 def tower_floor_rewards(floor: int) -> dict[str, int]:
-    f = max(1, min(TOWER_MAX_FLOOR, int(floor)))
+    f = max(1, int(floor))
     is_boss = (f % 5 == 0)
-    gold = int(round(450 + f * 180 + (f ** 1.5) * 35))
-    xp = int(round(40 + f * 14))
-    dust = 12 + f * 3
-    shards = 4 + (f // 2) * 2
+    gold = int(round(500 + f * 220 + (f ** 1.4) * 28))
+    xp = int(round(45 + f * 15))
+    dust = int(round(14 + f * 4))
+    shards = int(round(5 + f * 1.2))
+    gems = 0
     ingots = 0
     scrolls = 0
     if is_boss:
-        gold = int(round(gold * 2.0))
-        xp = int(round(xp * 2.0))
-        dust = int(round(dust * 2.5))
-        shards = int(round(shards * 2.5))
-        ingots = 2 + (f // 5)
-        scrolls = 4 + (f // 5) * 2
+        gold = int(round(gold * 1.8))
+        xp = int(round(xp * 1.8))
+        dust = int(round(dust * 2.2))
+        shards = int(round(shards * 2.2))
+        gems = 10 + min(60, (f // 5) * 2)
+        if f % 50 == 0:
+            gems += 50
+        elif f % 25 == 0:
+            gems += 25
+        elif f % 10 == 0:
+            gems += 10
+        ingots = 2 + min(25, f // 5)
+        scrolls = 4 + min(50, (f // 5) * 2)
     return {
         "gold": gold,
         "xp": xp,
         "tower_dust": dust,
         "rune_shards": shards,
+        "gems": gems,
         "ingots": ingots,
         "scrolls": scrolls,
     }
@@ -2928,14 +2945,16 @@ def tower_sweep_rewards(max_floor: int) -> dict[str, int]:
 
 
 def build_tower_floor_enemies(floor: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    f = max(1, min(TOWER_MAX_FLOOR, int(floor)))
+    f = max(1, int(floor))
     is_boss = (f % 5 == 0)
     target_pow = tower_floor_target_power(f)
     el_key = TOWER_ELEMENT_ORDER[(f - 1) % len(TOWER_ELEMENT_ORDER)]
     boss_idx = (f // 5) - 1 if is_boss else -1
-    title = TOWER_BOSS_NAMES[boss_idx % len(TOWER_BOSS_NAMES)] if is_boss else f"Стража {f}-го яруса"
+    boss_cycle = (boss_idx // len(TOWER_BOSS_NAMES)) + 1 if is_boss else 1
+    boss_base_name = TOWER_BOSS_NAMES[boss_idx % len(TOWER_BOSS_NAMES)] if is_boss else ""
+    title = (f"{boss_base_name} {['', 'II', 'III', 'IV', 'V'][min(4, boss_cycle - 1)]}".strip() if boss_cycle > 1 else boss_base_name) if is_boss else f"Стража {f}-го яруса"
 
-    tier = max(1, min(7, 1 + ((f - 1) * 7) // TOWER_MAX_FLOOR))
+    tier = max(1, min(7, 1 + (f - 1) // 8))
     rng = random.Random(7919 * f + 101)
     # Deterministic 5-enemy squad (2 frontline ents + 3 archers)
     ent_pool = [u for u in TOWER_UNITS if u["cls"] == "ents" and abs(u["tier"] - tier) <= 1] or [TOWER_UNIT_MAP["ent_t1"]]
@@ -3182,17 +3201,14 @@ def get_tower_state_payload(
     fallback_lord_lvl: int = 1,
 ) -> dict[str, Any]:
     row = ensure_tower_state(conn, user_id)
-    max_floor = max(0, min(TOWER_MAX_FLOOR, int(row["tower_max_floor"] or 0)))
-    completed_all = max_floor >= TOWER_MAX_FLOOR
-    next_floor = None if completed_all else (max_floor + 1)
+    max_floor = max(0, int(row["tower_max_floor"] or 0))
+    next_floor = max_floor + 1
 
     preview_floors = []
-    if next_floor is not None:
-        end_fl = min(TOWER_MAX_FLOOR, next_floor + 4)
-        for fl in range(next_floor, end_fl + 1):
-            meta, _ = build_tower_floor_enemies(fl)
-            meta["is_current"] = (fl == next_floor)
-            preview_floors.append(meta)
+    for fl in range(next_floor, next_floor + 5):
+        meta, _ = build_tower_floor_enemies(fl)
+        meta["is_current"] = (fl == next_floor)
+        preview_floors.append(meta)
 
     free_used = int(row["tower_free_sweep_used"] or 0)
     paid_used = int(row["tower_paid_sweeps_used"] or 0)
@@ -3205,8 +3221,6 @@ def get_tower_state_payload(
     return {
         "tower_max_floor": max_floor,
         "tower_best_at": row["tower_best_at"],
-        "tower_max_limit": TOWER_MAX_FLOOR,
-        "completed_all": completed_all,
         "next_floor": next_floor,
         "tower_dust": int(row["tower_dust"] or 0),
         "rune_shards": int(row["rune_shards"] or 0),
@@ -3243,9 +3257,7 @@ async def api_tower_fight(user: sqlite3.Row = Depends(get_current_user)):
         urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
         save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
         trow = ensure_tower_state(conn, user["id"])
-        cur_max = max(0, min(TOWER_MAX_FLOOR, int(trow["tower_max_floor"] or 0)))
-        if cur_max >= TOWER_MAX_FLOOR:
-            raise HTTPException(status_code=400, detail="Все 50 этажей Башни Испытаний уже пройдены!")
+        cur_max = max(0, int(trow["tower_max_floor"] or 0))
 
         tries_left = int(trow["tower_defeat_tries"] or 0)
         if tries_left <= 0:
@@ -3256,7 +3268,7 @@ async def api_tower_fight(user: sqlite3.Row = Depends(get_current_user)):
         allies = build_player_tower_team(conn, user["id"], save_obj, urow["lord_level"] if urow else 1)
         battle = run_tower_battle(allies, enemies)
 
-        rewards_given = {"gold": 0, "xp": 0, "tower_dust": 0, "rune_shards": 0, "ingots": 0, "scrolls": 0}
+        rewards_given = {"gold": 0, "xp": 0, "tower_dust": 0, "rune_shards": 0, "gems": 0, "ingots": 0, "scrolls": 0}
         level_ups = 0
         if battle["win"]:
             rewards_given = floor_meta["rewards"]
@@ -3271,9 +3283,11 @@ async def api_tower_fight(user: sqlite3.Row = Depends(get_current_user)):
                 (target_floor, now_ms, new_dust, new_shards, user["id"]),
             )
             save_obj["gold"] = int(save_obj.get("gold") or 0) + rewards_given["gold"]
-            if rewards_given["ingots"]:
+            if rewards_given.get("gems"):
+                save_obj["gems"] = int(save_obj.get("gems") or 0) + rewards_given["gems"]
+            if rewards_given.get("ingots"):
                 save_obj["ingots"] = int(save_obj.get("ingots") or 0) + rewards_given["ingots"]
-            if rewards_given["scrolls"]:
+            if rewards_given.get("scrolls"):
                 save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + rewards_given["scrolls"]
             level_ups = _apply_server_account_xp(save_obj, rewards_given["xp"])
             save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
@@ -3318,7 +3332,7 @@ async def api_tower_sweep(payload: TowerSweepPayload, user: sqlite3.Row = Depend
         urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
         save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
         trow = ensure_tower_state(conn, user["id"])
-        max_floor = max(0, min(TOWER_MAX_FLOOR, int(trow["tower_max_floor"] or 0)))
+        max_floor = max(0, int(trow["tower_max_floor"] or 0))
         if max_floor < 1:
             raise HTTPException(status_code=400, detail="Сначала пройдите хотя бы 1-й этаж Башни")
 
@@ -3447,6 +3461,10 @@ class RuneUnequipPayload(BaseModel):
 
 class RuneIdPayload(BaseModel):
     rune_id: int
+
+
+class RuneMergePayload(BaseModel):
+    rune_ids: list[int]
 
 
 def rune_upgrade_cost(cur_lvl: int) -> dict[str, int]:
@@ -3773,6 +3791,77 @@ async def api_runes_dismantle(payload: RuneIdPayload, user: sqlite3.Row = Depend
         conn.commit()
 
     return {"ok": True, "refund_shards": refund, "state": new_state}
+
+
+@app.post("/api/runes/merge")
+async def api_runes_merge(payload: RuneMergePayload, user: sqlite3.Row = Depends(get_current_user)):
+    ids = [int(x) for x in (payload.rune_ids or [])]
+    if len(ids) != 3 or len(set(ids)) != 3:
+        raise HTTPException(status_code=400, detail="Для слияния нужны ровно 3 разные руны")
+
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        trow = ensure_tower_state(conn, user["id"])
+
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"SELECT * FROM user_runes WHERE user_id = ? AND id IN ({placeholders})",
+            [user["id"], *ids],
+        ).fetchall()
+        if len(rows) != 3:
+            raise HTTPException(status_code=404, detail="Одна или несколько выбранных рун не найдены")
+
+        rtypes = {str(r["rune_type"]) for r in rows}
+        rars = {str(r["rarity"]) for r in rows}
+        if any(r["socket_index"] is not None for r in rows):
+            raise HTTPException(status_code=400, detail="Нельзя сливать надетые руны — сначала снимите их из гнёзд")
+        if len(rtypes) != 1 or len(rars) != 1:
+            raise HTTPException(status_code=400, detail="Все 3 руны должны быть одного типа и одной редкости")
+
+        rtype = next(iter(rtypes))
+        cur_rar = next(iter(rars))
+        if cur_rar not in RUNE_RARITY_ORDER or cur_rar == "legendary":
+            raise HTTPException(status_code=400, detail="Легендарные руны уже имеют максимальную редкость")
+
+        next_rar = RUNE_RARITY_ORDER[RUNE_RARITY_ORDER.index(cur_rar) + 1]
+
+        # Возвращаем 50% вложенных осколков за прокачку (level > 1) у поглощённых рун
+        invested_shards = 0
+        for r in rows:
+            lv = max(1, int(r["level"] or 1))
+            if lv > 1:
+                invested_shards += sum(rune_upgrade_cost(k)["shards"] for k in range(1, lv))
+        refund_shards = int(round(invested_shards * 0.5))
+
+        conn.execute(
+            f"DELETE FROM user_runes WHERE user_id = ? AND id IN ({placeholders})",
+            [user["id"], *ids],
+        )
+        cur = conn.execute(
+            "INSERT INTO user_runes (user_id, rune_type, rarity, level, socket_index, created_at) VALUES (?, ?, ?, 1, NULL, ?)",
+            (user["id"], rtype, next_rar, now_iso),
+        )
+        new_id = cur.lastrowid
+        if refund_shards > 0:
+            conn.execute(
+                "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
+                (int(trow["rune_shards"] or 0) + refund_shards, user["id"]),
+            )
+
+        merged_row = conn.execute("SELECT * FROM user_runes WHERE id = ?", (new_id,)).fetchone()
+        merged_rune = serialize_rune(merged_row)
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+
+    return {
+        "ok": True,
+        "merged_rune": merged_rune,
+        "refund_shards": refund_shards,
+        "state": new_state,
+    }
 
 
 if __name__ == "__main__":

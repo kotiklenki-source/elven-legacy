@@ -54,6 +54,9 @@ let towerBattleSpeed = 1;
 let runesData = null;
 let runeBusy = false;
 let runeModalSocket = 1;
+let openRuneModalId = null;
+let runeSort = 'rarity';
+let runeRarityFilter = 'all';
 const ui = {
   tab: 'citadel',
   heroSub: 'equip',
@@ -2014,8 +2017,8 @@ function renderCitadel() {
     },
     {
       id: 'tower', icon: gIcon('locations/tower.webp', 'md'), title: 'Башня Испытаний',
-      sub: '50 этажей испытаний · Пыль испытаний и Рунные осколки',
-      status: towerData ? `Этаж ${towerData.tower_max_floor}/${towerData.tower_max_limit || 50}` : 'Загрузка…',
+      sub: 'Бесконечные этажи · Пыль испытаний и Рунные осколки',
+      status: towerData ? `Этаж ${towerData.tower_max_floor}` : 'Загрузка…',
       badge: towerData && towerData.tower_max_floor >= 1 && !towerData.tower_free_sweep_used ? 'Блиц' : '', badgeCls: 'green'
     },
     {
@@ -4287,7 +4290,7 @@ async function digMines() {
   finally { mineBusy = false; render(); }
 }
 
-/* ============ БАШНЯ ИСПЫТАНИЙ (50 ЭТАЖЕЙ) ============ */
+/* ============ БАШНЯ ИСПЫТАНИЙ 2.0 (БЕСКОНЕЧНАЯ) ============ */
 async function fetchTower(forceRender = false) {
   if (!authToken) return;
   try {
@@ -4462,7 +4465,7 @@ function openTowerResultModal(data) {
   const st = data.state || towerData || {};
   const meta = data.floor_meta || {};
   const win = !!b.win;
-  const canNext = win && !st.completed_all && Number(st.tower_defeat_tries || 0) > 0;
+  const canNext = win && Number(st.tower_defeat_tries || 0) > 0;
 
   const rewardHtml = win ? `
     <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px 10px;font-size:.8rem;margin-top:6px">
@@ -4470,6 +4473,7 @@ function openTowerResultModal(data) {
       <span class="inline-token"><b>+${fmt(rw.xp || 0)}</b> ${gIcon('battle/xp_rune.webp', 'sm')}</span>
       <span class="inline-token"><b>+${fmt(rw.tower_dust || 0)}</b> ${gIcon('resources/tower_dust.webp', 'sm')}</span>
       <span class="inline-token"><b>+${fmt(rw.rune_shards || 0)}</b> ${gIcon('resources/rune_shards.webp', 'sm')}</span>
+      ${rw.gems ? `<span class="inline-token" style="color:#c084fc"><b>+${rw.gems}</b> ${gIcon('resources/mana_crystals.webp', 'sm')}</span>` : ''}
       ${rw.ingots ? `<span class="inline-token" style="color:#fde047"><b>+${rw.ingots}</b> ${gIcon('resources/gold_bars.webp', 'sm')}</span>` : ''}
       ${rw.scrolls ? `<span class="inline-token"><b>+${rw.scrolls}</b> ${gIcon('resources/scroll_exp.webp', 'sm')}</span>` : ''}
     </div>` : `<div class="muted" style="margin-top:4px">Попыток при поражении осталось: <b style="color:#fca5a5">${st.tower_defeat_tries}/${st.tower_defeat_tries_max || 3}</b></div>`;
@@ -4507,7 +4511,8 @@ function renderTower() {
 
   const t = towerData;
   const maxFl = Number(t.tower_max_floor || 0);
-  const limitFl = Number(t.tower_max_limit || 50);
+  const nextBossFl = (Math.floor(maxFl / 5) + 1) * 5;
+  const bossProg = maxFl % 5;
   const tries = Number(t.tower_defeat_tries || 0);
   const triesMax = Number(t.tower_defeat_tries_max || 3);
   const resBar = `
@@ -4581,35 +4586,34 @@ function renderTower() {
 
   const floors = t.preview_floors || [];
   const curFloorObj = floors.find(f => f.is_current) || floors[0] || null;
-  const floorsHtml = t.completed_all
-    ? `<div class="result win" style="margin-bottom:8px"><b>${gIcon('battle/trophy_victory.webp', 'sm')} Все 50 этажей Башни Испытаний пройдены!</b><br><span class="muted">Собирай ежедневный Блиц Башни и удерживай позицию в рейтинге.</span></div>`
-    : `<div class="tower-floor-list">${floors.map(fl => {
-        const isCur = !!fl.is_current;
-        const rw = fl.rewards || {};
-        return `
-          <div class="tower-floor-row ${isCur ? 'current' : ''} ${fl.is_boss ? 'boss' : ''}">
-            <div style="min-width:0;flex:1">
-              <div style="font-size:.8rem;font-weight:800;color:${isCur ? '#f8fafc' : '#cbd5e1'}">
-                Этаж ${fl.floor}${fl.is_boss ? '<span class="tower-boss-badge">БОСС</span>' : ''}
-                <span class="muted" style="font-weight:500;font-size:.7rem"> · ${escHtml(fl.name)}</span>
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:4px 8px;font-size:.69rem;margin-top:3px">
-                <span class="inline-token">${gIcon('resources/coins.webp', 'sm')} ${fmt(rw.gold || 0)}</span>
-                <span class="inline-token">${gIcon('resources/tower_dust.webp', 'sm')} ${rw.tower_dust || 0}</span>
-                <span class="inline-token">${gIcon('resources/rune_shards.webp', 'sm')} ${rw.rune_shards || 0}</span>
-                ${rw.ingots ? `<span class="inline-token" style="color:#fde047">${gIcon('resources/gold_bars.webp', 'sm')} ${rw.ingots}</span>` : ''}
-                ${rw.scrolls ? `<span class="inline-token">${gIcon('resources/scroll_exp.webp', 'sm')} ${rw.scrolls}</span>` : ''}
-              </div>
-            </div>
-            <div style="text-align:right;flex-shrink:0">
-              <div style="font-size:.73rem;font-weight:800;color:${Number(t.player_power || 0) >= Number(fl.power || 0) ? '#86efac' : '#fca5a5'}">${fmt(fl.power || 0)}</div>
-              <div style="font-size:.63rem;color:var(--muted)">${elIcon(fl.element, 'sm')} ${escHtml(fl.element_name || '')}</div>
-            </div>
-          </div>`;
-      }).join('')}</div>`;
+  const floorsHtml = `<div class="tower-floor-list">${floors.map(fl => {
+    const isCur = !!fl.is_current;
+    const rw = fl.rewards || {};
+    return `
+      <div class="tower-floor-row ${isCur ? 'current' : ''} ${fl.is_boss ? 'boss' : ''}">
+        <div style="min-width:0;flex:1">
+          <div style="font-size:.8rem;font-weight:800;color:${isCur ? '#f8fafc' : '#cbd5e1'}">
+            Этаж ${fl.floor}${fl.is_boss ? '<span class="tower-boss-badge">БОСС</span>' : ''}
+            <span class="muted" style="font-weight:500;font-size:.7rem"> · ${escHtml(fl.name)}</span>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:4px 8px;font-size:.69rem;margin-top:3px">
+            <span class="inline-token">${gIcon('resources/coins.webp', 'sm')} ${fmt(rw.gold || 0)}</span>
+            <span class="inline-token">${gIcon('resources/tower_dust.webp', 'sm')} ${rw.tower_dust || 0}</span>
+            <span class="inline-token">${gIcon('resources/rune_shards.webp', 'sm')} ${rw.rune_shards || 0}</span>
+            ${rw.gems ? `<span class="inline-token" style="color:#c084fc">${gIcon('resources/mana_crystals.webp', 'sm')} ${rw.gems}</span>` : ''}
+            ${rw.ingots ? `<span class="inline-token" style="color:#fde047">${gIcon('resources/gold_bars.webp', 'sm')} ${rw.ingots}</span>` : ''}
+            ${rw.scrolls ? `<span class="inline-token">${gIcon('resources/scroll_exp.webp', 'sm')} ${rw.scrolls}</span>` : ''}
+          </div>
+        </div>
+        <div style="text-align:right;flex-shrink:0">
+          <div style="font-size:.73rem;font-weight:800;color:${Number(t.player_power || 0) >= Number(fl.power || 0) ? '#86efac' : '#fca5a5'}">${fmt(fl.power || 0)}</div>
+          <div style="font-size:.63rem;color:var(--muted)">${elIcon(fl.element, 'sm')} ${escHtml(fl.element_name || '')}</div>
+        </div>
+      </div>`;
+  }).join('')}</div>`;
 
-  const canFight = !t.completed_all && tries > 0 && !towerBusy;
-  const fightBtnHtml = t.completed_all ? '' : `
+  const canFight = tries > 0 && !towerBusy;
+  const fightBtnHtml = `
     <button type="button" class="btn btn-patrol-start" ${canFight ? '' : 'disabled'} onclick="fightTower()">
       <span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} ${tries > 0 ? `В бой — Этаж ${curFloorObj ? curFloorObj.floor : maxFl + 1}` : 'Попытки на сегодня исчерпаны (0/3)'}</span>
     </button>`;
@@ -4620,12 +4624,12 @@ function renderTower() {
     ${subTabsHtml}
     <div class="panel">
       <div class="b-head">
-        <b>Этаж ${maxFl} / ${limitFl}</b>
+        <b>Рекорд: Этаж ${maxFl}</b>
         <span class="pill ${tries > 0 ? 'p-blue' : ''}">Попытки: <b>${tries} / ${triesMax}</b></span>
       </div>
-      ${bar(maxFl, limitFl, 'gold')}
+      ${bar(bossProg, 5, 'gold')}
       <div class="muted" style="font-size:.71rem;margin-top:5px">
-        Мощь Лорда и отряда: <b style="color:#f8fafc">${fmt(t.player_power || (lordPower() + squadPower()))}</b> · Победа попытку не тратит
+        Мощь: <b style="color:#f8fafc">${fmt(t.player_power || (lordPower() + squadPower()))}</b> · След. босс: <b>Эт. ${nextBossFl}</b> · Победа попытку не тратит
       </div>
       <div class="tower-sweep-box">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
@@ -4750,8 +4754,37 @@ async function fetchRunes(forceRender = false) {
   } catch (e) { }
 }
 function closeRuneModal() {
+  openRuneModalId = null;
   const m = $('runeModal');
   if (m) m.hidden = true;
+}
+function setRuneSort(mode) {
+  runeSort = ['rarity', 'level', 'type'].includes(mode) ? mode : 'rarity';
+  render();
+}
+function setRuneFilter(rar) {
+  runeRarityFilter = ['all', 'common', 'rare', 'epic', 'legendary'].includes(rar) ? rar : 'all';
+  render();
+}
+function getFilteredSortedRunes(inv) {
+  const list = (inv || []).filter(r => runeRarityFilter === 'all' || r.rarity === runeRarityFilter);
+  const typeOrder = { fury: 1, titan: 2, bastion: 3, falcon: 4, might: 5, guardian: 6 };
+  return list.slice().sort((a, b) => {
+    if (runeSort === 'level') {
+      return (b.level - a.level) || (b.rarity_rank - a.rarity_rank) || (b.power - a.power) || (b.id - a.id);
+    }
+    if (runeSort === 'type') {
+      const ta = typeOrder[a.rune_type] || 99, tb = typeOrder[b.rune_type] || 99;
+      return (ta - tb) || (b.rarity_rank - a.rarity_rank) || (b.level - a.level) || (b.id - a.id);
+    }
+    return (b.rarity_rank - a.rarity_rank) || (b.level - a.level) || (b.power - a.power) || (b.id - a.id);
+  });
+}
+function canUpgradeRune(r) {
+  if (!r || !runesData || runeBusy) return false;
+  if (Number(r.level || 1) >= Number(r.max_level || 10)) return false;
+  const uc = r.upgrade_cost || { shards: 0, gold: 0 };
+  return Number(runesData.rune_shards || 0) >= Number(uc.shards || 0) && Number(state.gold || 0) >= Number(uc.gold || 0);
 }
 function findRuneById(id) {
   if (!runesData) return null;
@@ -4770,7 +4803,8 @@ function renderHeroRunes() {
   const cfg = rd.config || { craft_cost_1: 10, craft_cost_5: 50, max_level: 10 };
   const tot = rd.totals || { hp: 0, atk: 0, armor: 0, crit_pct: 0 };
   const sockets = rd.sockets || [];
-  const inv = rd.inventory || [];
+  const rawInv = rd.inventory || [];
+  const inv = getFilteredSortedRunes(rawInv);
 
   const socketsHtml = sockets.map(s => {
     if (!s.unlocked) {
@@ -4800,6 +4834,20 @@ function renderHeroRunes() {
       </button>`;
   }).join('');
 
+  const sortBtnsHtml = [
+    ['rarity', 'Редкость'],
+    ['level', 'Уровень'],
+    ['type', 'Тип']
+  ].map(([k, lbl]) => `<button type="button" class="rune-sort-btn ${runeSort === k ? 'active' : ''}" onclick="setRuneSort('${k}')">${lbl}</button>`).join('');
+
+  const filterChipsHtml = [
+    ['all', 'Все'],
+    ['common', 'Обыч.'],
+    ['rare', 'Редк.'],
+    ['epic', 'Эпич.'],
+    ['legendary', 'Лег.']
+  ].map(([k, lbl]) => `<button type="button" class="rune-filter-chip ${runeRarityFilter === k ? 'active' : ''}" onclick="setRuneFilter('${k}')">${lbl}</button>`).join('');
+
   const invHtml = inv.length
     ? `<div class="rune-inv-grid">${inv.map(r => `
         <button type="button" class="rune-inv-card" style="border-color:${r.rarity_color}88" onclick="openRuneModal(${r.id})">
@@ -4810,7 +4858,7 @@ function renderHeroRunes() {
             <small style="color:#f8fafc;font-weight:700">${fmtRuneStatsShort(r.stats)}</small>
           </div>
         </button>`).join('')}</div>`
-    : `<div class="muted" style="text-align:center;padding:10px 4px">Инвентарь рун пуст. Создай руну за Рунные осколки из Башни!</div>`;
+    : `<div class="muted" style="text-align:center;padding:10px 4px">${rawInv.length ? 'Нет рун выбранной редкости.' : 'Инвентарь рун пуст. Создай руну за Рунные осколки из Башни!'}</div>`;
 
   const can1 = shards >= cfg.craft_cost_1 && !runeBusy;
   const can5 = shards >= cfg.craft_cost_5 && !runeBusy;
@@ -4851,16 +4899,18 @@ function renderHeroRunes() {
     </div>
 
     <div class="panel" style="padding:9px 10px">
-      <div class="b-head">
-        <b>Инвентарь рун (${inv.length})</b>
-        <span class="muted">Редкость → Ур.</span>
+      <div class="b-head" style="gap:6px;flex-wrap:wrap">
+        <b>Инвентарь рун (${inv.length}${rawInv.length !== inv.length ? `/${rawInv.length}` : ''})</b>
+        <div class="rune-sort-row">${sortBtnsHtml}</div>
       </div>
+      <div class="rune-filter-bar">${filterChipsHtml}</div>
       ${invHtml}
     </div>`;
 }
 function openRuneModal(runeId, selectedSocketOverride) {
   const r = findRuneById(runeId);
   if (!r || !runesData) return closeRuneModal();
+  openRuneModalId = r.id;
   const sockets = runesData.sockets || [];
   const unlockedSockets = sockets.filter(s => s.unlocked);
   if (typeof selectedSocketOverride === 'number') {
@@ -4895,10 +4945,29 @@ function openRuneModal(runeId, selectedSocketOverride) {
       </div>`;
   }
 
-  const isMax = r.level >= r.max_level;
+  const isMax = Number(r.level) >= Number(r.max_level || 10);
   const uc = r.upgrade_cost || { shards: 0, gold: 0 };
-  const canUpg = !isMax && !runeBusy && Number(runesData.rune_shards || 0) >= uc.shards && Number(state.gold || 0) >= uc.gold;
+  const canUpg = canUpgradeRune(r);
   const canEquip = r.socket_index == null && targetSockObj && targetSockObj.unlocked && !runeBusy;
+
+  // Слияние 3 -> 1 (только для не надетых рун ниже Легендарной)
+  const nextRarLabel = { common: 'Редкая', rare: 'Эпическая', epic: 'Легендарная' }[r.rarity];
+  let mergeBtnHtml = '';
+  if (r.socket_index == null && nextRarLabel) {
+    const sameFree = (runesData.inventory || []).filter(x => x.rune_type === r.rune_type && x.rarity === r.rarity);
+    const others = sameFree.filter(x => x.id !== r.id).sort((a, b) => a.level - b.level);
+    const mergeIds = sameFree.length >= 3 ? [r.id, others[0].id, others[1].id] : [];
+    const hasUpgraded = mergeIds.length === 3 && mergeIds.some(id => {
+      const m = sameFree.find(x => x.id === id);
+      return m && Number(m.level) > 1;
+    });
+    const canMerge = mergeIds.length === 3 && !runeBusy;
+    mergeBtnHtml = `
+      <button type="button" class="btn btn-merge" style="margin:0" ${canMerge ? '' : 'disabled'} onclick="mergeRunes([${mergeIds.join(',')}])">
+        Слить 3 → ${nextRarLabel} (Доступно: ${sameFree.length}/3)
+      </button>
+      ${hasUpgraded ? '<div class="muted" style="font-size:.64rem">За прокачанные руны вернётся 50% вложенных осколков.</div>' : ''}`;
+  }
 
   $('runeModalBox').innerHTML = rich(`
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;text-align:left">
@@ -4924,6 +4993,7 @@ function openRuneModal(runeId, selectedSocketOverride) {
       ${isMax
         ? `<button type="button" class="btn btn-ghost" style="margin:0" disabled>Макс. уровень (${r.max_level})</button>`
         : `<button type="button" class="btn btn-gold" style="margin:0" ${canUpg ? '' : 'disabled'} onclick="upgradeRune(${r.id})"><span class="inline-token">Улучшить до Ур.${r.level + 1} (${uc.shards} ${gIcon('resources/rune_shards.webp', 'sm')} + ${fmt(uc.gold)} ${gIcon('resources/coins.webp', 'sm')})</span></button>`}
+      ${mergeBtnHtml}
       ${r.socket_index == null
         ? `<button type="button" class="btn btn-red" style="margin:0" ${runeBusy ? 'disabled' : ''} onclick="dismantleRune(${r.id})"><span class="inline-token">Разобрать (+${r.dismantle_shards} ${gIcon('resources/rune_shards.webp', 'sm')})</span></button>`
         : `<div class="muted" style="font-size:.66rem">Чтобы разобрать руну, сначала снимите её из гнезда.</div>`}
@@ -5005,7 +5075,9 @@ async function unequipRune(socketIndex) {
 }
 async function upgradeRune(runeId) {
   if (!authToken || runeBusy) return;
-  runeBusy = true; render();
+  runeBusy = true;
+  render();
+  if (!$('runeModal').hidden && openRuneModalId === runeId) openRuneModal(runeId);
   await flushSaveIfPending();
   try {
     const res = await fetch('/api/runes/upgrade', {
@@ -5021,9 +5093,40 @@ async function upgradeRune(runeId) {
     if (typeof data._rev === 'number') state._rev = data._rev;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     toast(`${data.rune.name} → Ур.${data.rune.level}!`, 'rn_up_ok', 1);
-    openRuneModal(runeId);
   } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
-  finally { runeBusy = false; render(); }
+  finally {
+    runeBusy = false;
+    render();
+    if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
+  }
+}
+async function mergeRunes(runeIds) {
+  if (!authToken || runeBusy || !Array.isArray(runeIds) || runeIds.length !== 3) return;
+  runeBusy = true;
+  render();
+  if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
+  let createdId = null;
+  try {
+    const res = await fetch('/api/runes/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ rune_ids: runeIds })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось слить руны', 'rn_mg_err');
+    runesData = data.state;
+    if (towerData) towerData.rune_shards = runesData.rune_shards;
+    const mr = data.merged_rune;
+    createdId = mr ? mr.id : null;
+    const refTxt = data.refund_shards ? ` (+${data.refund_shards} осколков возврат)` : '';
+    toast(`Слияние: получена ${mr ? `${mr.name} (${mr.rarity_name})` : 'новая руна'}!${refTxt}`, 'rn_mg_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
+  finally {
+    runeBusy = false;
+    render();
+    if (createdId != null) openRuneModal(createdId);
+    else if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
+  }
 }
 async function dismantleRune(runeId) {
   if (!authToken || runeBusy) return;
