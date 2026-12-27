@@ -4221,9 +4221,10 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
 
 @app.post("/api/dev/grant_test_resources")
 async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_user)):
-    """Атомарная выдача серверных тест-ресурсов (+10 000 rune_shards, +5 000 000 gold)."""
+    """Атомарная выдача серверных тест-ресурсов (+10 000 rune_shards, +5 000 000 gold, +600 ingots)."""
     grant_shards = 10000
     grant_gold = 5000000
+    grant_ingots = 600
     now_iso = utc_now_iso()
     with get_db() as conn:
         urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
@@ -4236,7 +4237,9 @@ async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_u
             (new_shards, user["id"]),
         )
         new_gold = int(save_obj.get("gold") or 0) + grant_gold
+        new_ingots = int(save_obj.get("ingots") or 0) + grant_ingots
         save_obj["gold"] = new_gold
+        save_obj["ingots"] = new_ingots
         save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -4246,8 +4249,9 @@ async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_u
         conn.commit()
     return {
         "ok": True,
-        "granted": {"gold": grant_gold, "rune_shards": grant_shards},
+        "granted": {"gold": grant_gold, "rune_shards": grant_shards, "ingots": grant_ingots},
         "gold": new_gold,
+        "ingots": new_ingots,
         "rune_shards": new_shards,
         "_rev": save_obj["_rev"],
         "runes": new_runes,
