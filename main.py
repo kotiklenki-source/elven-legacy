@@ -3470,6 +3470,15 @@ class RuneMergePayload(BaseModel):
     rune_ids: list[int]
 
 
+class RuneMergeBatchPayload(BaseModel):
+    mode: str = "group"  # "group" | "all"
+    rune_type: str | None = None
+    rarity: str | None = None
+    all: bool = True
+    count: int | None = None
+    max_target_rarity: str | None = "ancient"
+
+
 def rune_upgrade_cost(cur_lvl: int, rarity: str = "common") -> dict[str, int]:
     lvl = max(1, int(cur_lvl))
     if lvl >= RUNE_MAX_LEVEL:
@@ -3867,6 +3876,128 @@ async def api_runes_merge(payload: RuneMergePayload, user: sqlite3.Row = Depends
         "ok": True,
         "merged_rune": merged_rune,
         "refund_shards": refund_shards,
+        "state": new_state,
+    }
+
+
+@app.post("/api/runes/merge_batch")
+async def api_runes_merge_batch(payload: RuneMergeBatchPayload, user: sqlite3.Row = Depends(get_current_user)):
+    mode = str(payload.mode or "group").strip().lower()
+    if mode not in ("group", "all"):
+        raise HTTPException(status_code=400, detail="Неверный режим слияния (ожидается group или all)")
+
+    now_iso = utc_now_iso()
+    created_by_rarity: dict[str, int] = {}
+    used_count = 0
+    created_count = 0
+    invested_shards_total = 0
+    first_created_id: int | None = None
+    remaining_in_group: int | None = None
+
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        trow = ensure_tower_state(conn, user["id"])
+
+        def _merge_one_group(rtype: str, cur_rar: str, limit_triples: int | None = None) -> tuple[int, int, int, int | None]:
+            next_rar = RUNE_RARITY_ORDER[RUNE_RARITY_ORDER.index(cur_rar) + 1]
+            rows = conn.execute(
+                """
+                SELECT id, level FROM user_runes
+                WHERE user_id = ? AND rune_type = ? AND rarity = ? AND socket_index IS NULL
+                ORDER BY level ASC, id ASC
+                """,
+                (user["id"], rtype, cur_rar),
+            ).fetchall()
+            max_triples = len(rows) // 3
+            if max_triples <= 0:
+                return 0, 0, 0, None
+            triples = max_triples if limit_triples is None else max(0, min(max_triples, int(limit_triples)))
+            if triples <= 0:
+                return 0, 0, 0, None
+
+            consume = rows[: triples * 3]
+            consume_ids = [int(r["id"]) for r in consume]
+            inv_sh = 0
+            for r in consume:
+                lv = max(1, int(r["level"] or 1))
+                if lv > 1:
+                    inv_sh += sum(rune_upgrade_cost(k, cur_rar)["shards"] for k in range(1, lv))
+
+            placeholders = ",".join("?" for _ in consume_ids)
+            conn.execute(
+                f"DELETE FROM user_runes WHERE user_id = ? AND id IN ({placeholders})",
+                [user["id"], *consume_ids],
+            )
+            first_id = None
+            for _ in range(triples):
+                cur = conn.execute(
+                    "INSERT INTO user_runes (user_id, rune_type, rarity, level, socket_index, created_at) VALUES (?, ?, ?, 1, NULL, ?)",
+                    (user["id"], rtype, next_rar, now_iso),
+                )
+                if first_id is None:
+                    first_id = cur.lastrowid
+
+            created_by_rarity[next_rar] = created_by_rarity.get(next_rar, 0) + triples
+            return triples * 3, triples, inv_sh, first_id
+
+        if mode == "group":
+            rtype = str(payload.rune_type or "").strip()
+            cur_rar = str(payload.rarity or "").strip()
+            if rtype not in RUNE_TYPES:
+                raise HTTPException(status_code=400, detail="Неизвестный тип руны")
+            if cur_rar not in RUNE_RARITY_ORDER or cur_rar == "ancient":
+                raise HTTPException(status_code=400, detail="Древние руны уже имеют максимальную редкость")
+
+            limit_t = None if (payload.all or payload.count is None) else max(1, int(payload.count))
+            u, cr, inv_sh, fid = _merge_one_group(rtype, cur_rar, limit_t)
+            if cr <= 0:
+                raise HTTPException(status_code=400, detail="Недостаточно свободных рун для слияния (нужно минимум 3)")
+            used_count, created_count, invested_shards_total, first_created_id = u, cr, inv_sh, fid
+            remaining_in_group = conn.execute(
+                """
+                SELECT COUNT(*) FROM user_runes
+                WHERE user_id = ? AND rune_type = ? AND rarity = ? AND socket_index IS NULL
+                """,
+                (user["id"], rtype, cur_rar),
+            ).fetchone()[0]
+        else:
+            target_rar = str(payload.max_target_rarity or "ancient").strip()
+            if target_rar not in RUNE_RARITY_ORDER[1:]:
+                raise HTTPException(status_code=400, detail="Неверный лимит редкости для массового слияния")
+            target_idx = RUNE_RARITY_ORDER.index(target_rar)
+            for cur_idx in range(0, target_idx):
+                cur_rar = RUNE_RARITY_ORDER[cur_idx]
+                for rtype in RUNE_TYPE_ORDER:
+                    u, cr, inv_sh, fid = _merge_one_group(rtype, cur_rar, None)
+                    used_count += u
+                    created_count += cr
+                    invested_shards_total += inv_sh
+                    if first_created_id is None and fid is not None:
+                        first_created_id = fid
+            if created_count <= 0:
+                raise HTTPException(status_code=400, detail="Нет доступных троек для слияния до выбранной редкости")
+
+        refund_shards = int(round(invested_shards_total * 0.5))
+        if refund_shards > 0:
+            conn.execute(
+                "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
+                (int(trow["rune_shards"] or 0) + refund_shards, user["id"]),
+            )
+
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+
+    return {
+        "ok": True,
+        "mode": mode,
+        "used_count": used_count,
+        "created_count": created_count,
+        "created_by_rarity": created_by_rarity,
+        "refund_shards": refund_shards,
+        "remaining_in_group": remaining_in_group,
+        "first_created_id": first_created_id,
         "state": new_state,
     }
 

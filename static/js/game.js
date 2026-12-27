@@ -55,6 +55,10 @@ let runesData = null;
 let runeBusy = false;
 let runeModalSocket = 1;
 let openRuneModalId = null;
+let runeMergeMaxRarity = 'ancient';
+const RUNE_RAR_SEQ = ['common', 'rare', 'epic', 'legendary', 'mythic', 'ancient'];
+const RUNE_RAR_SHORT = { common: 'Обыч.', rare: 'Редк.', epic: 'Эпич.', legendary: 'Лег.', mythic: 'Миф.', ancient: 'Древ.' };
+const RUNE_RAR_FULL = { common: 'Обычная', rare: 'Редкая', epic: 'Эпическая', legendary: 'Легендарная', mythic: 'Мифическая', ancient: 'Древняя' };
 let runeSort = 'rarity';
 let runeRarityFilter = 'all';
 const ui = {
@@ -4868,6 +4872,9 @@ function renderHeroRunes() {
   const can1 = shards >= cfg.craft_cost_1 && !runeBusy;
   const can5 = shards >= cfg.craft_cost_5 && !runeBusy;
 
+  const mergeGroups = getRuneMergeGroups(rawInv);
+  const totalTriples = mergeGroups.reduce((sum, g) => sum + g.triples, 0);
+
   return `
     <div class="tower-res-bar">
       <div class="tower-res-pill">
@@ -4906,7 +4913,12 @@ function renderHeroRunes() {
 
     <div class="panel" style="padding:9px 10px">
       <div class="b-head" style="gap:6px;flex-wrap:wrap">
-        <b>Инвентарь рун (${inv.length}${rawInv.length !== inv.length ? `/${rawInv.length}` : ''})</b>
+        <div style="display:flex;align-items:center;gap:6px;min-width:0">
+          <b>Инвентарь рун (${inv.length}${rawInv.length !== inv.length ? `/${rawInv.length}` : ''})</b>
+          <button type="button" class="btn-merge-open" onclick="openRuneMergeModal()">
+            Слияние${totalTriples > 0 ? `<span class="merge-badge">${totalTriples}</span>` : ''}
+          </button>
+        </div>
         <div class="rune-sort-row">${sortBtnsHtml}</div>
       </div>
       <div class="rune-filter-bar">${filterChipsHtml}</div>
@@ -4967,18 +4979,33 @@ function openRuneModal(runeId, selectedSocketOverride) {
   let mergeBtnHtml = '';
   if (r.socket_index == null && nextRarLabel) {
     const sameFree = (runesData.inventory || []).filter(x => x.rune_type === r.rune_type && x.rarity === r.rarity);
-    const others = sameFree.filter(x => x.id !== r.id).sort((a, b) => a.level - b.level);
-    const mergeIds = sameFree.length >= 3 ? [r.id, others[0].id, others[1].id] : [];
+    // Приоритет: сначала Ур.1, затем самые низкие уровни
+    const sortedFree = sameFree.slice().sort((a, b) => (a.level - b.level) || (a.id - b.id));
+    const mergeIds = sortedFree.length >= 3 ? [sortedFree[0].id, sortedFree[1].id, sortedFree[2].id] : [];
+    const maxMerges = Math.floor(sortedFree.length / 3);
     const hasUpgraded = mergeIds.length === 3 && mergeIds.some(id => {
       const m = sameFree.find(x => x.id === id);
       return m && Number(m.level) > 1;
     });
     const canMerge = mergeIds.length === 3 && !runeBusy;
-    mergeBtnHtml = `
-      <button type="button" class="btn btn-merge" style="margin:0" ${canMerge ? '' : 'disabled'} onclick="mergeRunes([${mergeIds.join(',')}])">
-        Слить 3 → ${nextRarLabel} (Доступно: ${sameFree.length}/3)
-      </button>
-      ${hasUpgraded ? '<div class="muted" style="font-size:.64rem">За прокачанные руны вернётся 50% вложенных осколков.</div>' : ''}`;
+    if (maxMerges >= 2) {
+      mergeBtnHtml = `
+        <div class="rune-merge-btn-row">
+          <button type="button" class="btn btn-merge" style="margin:0;font-size:.76rem" ${canMerge ? '' : 'disabled'} onclick="mergeRunes([${mergeIds.join(',')}], '${r.rune_type}', '${r.rarity}')">
+            Слить 3 → ${nextRarLabel} (${sameFree.length}/3)
+          </button>
+          <button type="button" class="btn btn-merge btn-sm" style="margin:0;white-space:nowrap" ${canMerge ? '' : 'disabled'} onclick="mergeRuneGroup('${r.rune_type}', '${r.rarity}', false)">
+            Все (×${maxMerges})
+          </button>
+        </div>
+        ${hasUpgraded ? '<div class="muted" style="font-size:.64rem">За прокачанные руны вернётся 50% вложенных осколков.</div>' : ''}`;
+    } else {
+      mergeBtnHtml = `
+        <button type="button" class="btn btn-merge" style="margin:0" ${canMerge ? '' : 'disabled'} onclick="mergeRunes([${mergeIds.join(',')}], '${r.rune_type}', '${r.rarity}')">
+          Слить 3 → ${nextRarLabel} (Доступно: ${sameFree.length}/3)
+        </button>
+        ${hasUpgraded ? '<div class="muted" style="font-size:.64rem">За прокачанные руны вернётся 50% вложенных осколков.</div>' : ''}`;
+    }
   }
 
   $('runeModalBox').innerHTML = rich(`
@@ -5112,12 +5139,118 @@ async function upgradeRune(runeId) {
     if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
   }
 }
-async function mergeRunes(runeIds) {
+function getRuneMergeGroups(inv, maxTargetRarity) {
+  const limitIdx = maxTargetRarity ? RUNE_RAR_SEQ.indexOf(maxTargetRarity) : (RUNE_RAR_SEQ.length - 1);
+  const map = {};
+  for (const r of (inv || [])) {
+    const ri = RUNE_RAR_SEQ.indexOf(r.rarity);
+    if (ri < 0 || ri >= limitIdx || r.rarity === 'ancient') continue;
+    const key = `${r.rune_type}|${r.rarity}`;
+    if (!map[key]) {
+      map[key] = {
+        key,
+        rune_type: r.rune_type,
+        name: r.name,
+        rarity: r.rarity,
+        rarity_name: r.rarity_name,
+        rarity_color: r.rarity_color,
+        rarity_rank: r.rarity_rank,
+        next_rarity: RUNE_RAR_SEQ[ri + 1],
+        next_short: RUNE_RAR_SHORT[RUNE_RAR_SEQ[ri + 1]],
+        count: 0,
+      };
+    }
+    map[key].count++;
+  }
+  return Object.values(map)
+    .filter(g => g.count >= 3)
+    .map(g => ({ ...g, triples: Math.floor(g.count / 3) }))
+    .sort((a, b) => (a.rarity_rank - b.rarity_rank) || a.name.localeCompare(b.name, 'ru'));
+}
+function calcCascadeMergeTotal(inv, maxTargetRarity) {
+  const limitIdx = RUNE_RAR_SEQ.indexOf(maxTargetRarity);
+  if (limitIdx <= 0) return 0;
+  const counts = {};
+  for (const r of (inv || [])) {
+    const k = `${r.rune_type}|${r.rarity}`;
+    counts[k] = (counts[k] || 0) + 1;
+  }
+  const types = [...new Set((inv || []).map(r => r.rune_type))];
+  let total = 0;
+  for (let i = 0; i < limitIdx; i++) {
+    const cur = RUNE_RAR_SEQ[i];
+    const nxt = RUNE_RAR_SEQ[i + 1];
+    for (const t of types) {
+      const ck = `${t}|${cur}`;
+      const nk = `${t}|${nxt}`;
+      const triples = Math.floor((counts[ck] || 0) / 3);
+      if (triples > 0) {
+        total += triples;
+        counts[ck] -= triples * 3;
+        counts[nk] = (counts[nk] || 0) + triples;
+      }
+    }
+  }
+  return total;
+}
+function fmtMergeSummary(byRar, refundShards) {
+  const parts = Object.entries(byRar || {}).map(([rk, n]) => `+${n} ${RUNE_RAR_SHORT[rk] || rk}`);
+  const ref = refundShards ? ` (+${refundShards} оск. возврат)` : '';
+  return `${parts.join(', ')}${ref}`;
+}
+function setRuneMergeMaxRarity(rar) {
+  if (!RUNE_RAR_SEQ.slice(1).includes(rar)) return;
+  runeMergeMaxRarity = rar;
+  openRuneMergeModal();
+}
+function closeRuneMergeModal() {
+  const m = $('runeMergeModal');
+  if (m) m.hidden = true;
+}
+function openRuneMergeModal() {
+  if (!runesData) return;
+  const inv = runesData.inventory || [];
+  const limitChips = RUNE_RAR_SEQ.slice(1).map(k => {
+    const activeCls = runeMergeMaxRarity === k ? (k === 'mythic' ? 'active active-mythic' : (k === 'ancient' ? 'active active-ancient' : 'active')) : '';
+    return `<button type="button" class="rune-filter-chip ${activeCls}" onclick="setRuneMergeMaxRarity('${k}')">${RUNE_RAR_SHORT[k]}</button>`;
+  }).join('');
+  const groups = getRuneMergeGroups(inv, runeMergeMaxRarity);
+  const cascadeTotal = calcCascadeMergeTotal(inv, runeMergeMaxRarity);
+
+  const listHtml = groups.length
+    ? `<div class="rune-merge-list">${groups.map(g => `
+        <div class="rune-merge-row rune-rar-${g.rarity}" style="border-color:${g.rarity_color}88">
+          ${runeStoneSvg(g.rune_type, g.rarity_color, false)}
+          <div style="flex:1;min-width:0">
+            <b style="color:${g.rarity_color}">${escHtml(g.name)}</b>
+            <small>${g.count}/3 → <b style="display:inline;color:#f8fafc">+${g.triples} ${g.next_short}</b></small>
+          </div>
+          <button type="button" class="btn btn-merge btn-sm" style="margin:0;white-space:nowrap" ${runeBusy ? 'disabled' : ''} onclick="mergeRuneGroup('${g.rune_type}', '${g.rarity}', true)">
+            Слить (×${g.triples})
+          </button>
+        </div>`).join('')}</div>`
+    : `<div class="muted" style="text-align:center;padding:12px 6px;font-size:.78rem">Нет свободных троек для слияния до «${RUNE_RAR_FULL[runeMergeMaxRarity]}».</div>`;
+
+  $('runeMergeModalBox').innerHTML = rich(`
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+      <b style="font-size:.9rem">Слияние рун</b>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeRuneMergeModal()">✕</button>
+    </div>
+    <div class="muted" style="font-size:.69rem;text-align:left">Сливать до:</div>
+    <div class="rune-merge-limit-bar">${limitChips}</div>
+    ${listHtml}
+    <button type="button" class="btn btn-merge" style="margin:0;width:100%" ${(cascadeTotal > 0 && !runeBusy) ? '' : 'disabled'} onclick="mergeRunesAll()">
+      Слить всё доступное${cascadeTotal > 0 ? ` (+${cascadeTotal})` : ''}
+    </button>
+  `);
+  $('runeMergeModal').hidden = false;
+}
+async function mergeRunes(runeIds, srcType, srcRarity) {
   if (!authToken || runeBusy || !Array.isArray(runeIds) || runeIds.length !== 3) return;
   runeBusy = true;
   render();
   if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
-  let createdId = null;
+  let nextModalId = null;
   try {
     const res = await fetch('/api/runes/merge', {
       method: 'POST',
@@ -5129,15 +5262,72 @@ async function mergeRunes(runeIds) {
     runesData = data.state;
     if (towerData) towerData.rune_shards = runesData.rune_shards;
     const mr = data.merged_rune;
-    createdId = mr ? mr.id : null;
-    const refTxt = data.refund_shards ? ` (+${data.refund_shards} осколков возврат)` : '';
-    toast(`Слияние: получена ${mr ? `${mr.name} (${mr.rarity_name})` : 'новая руна'}!${refTxt}`, 'rn_mg_ok', 1);
+    const refTxt = data.refund_shards ? ` (+${data.refund_shards} оск. возврат)` : '';
+    toast(`+1 ${mr ? mr.rarity_name : 'новая руна'} (${mr ? mr.name : ''})${refTxt}`, 'rn_mg_ok', 1);
+    const sameLeft = (srcType && srcRarity)
+      ? (runesData.inventory || []).filter(x => x.rune_type === srcType && x.rarity === srcRarity)
+      : [];
+    nextModalId = sameLeft.length > 0 ? sameLeft[0].id : (mr ? mr.id : null);
   } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
   finally {
     runeBusy = false;
     render();
-    if (createdId != null) openRuneModal(createdId);
+    if (nextModalId != null) openRuneModal(nextModalId);
     else if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
+  }
+}
+async function mergeRuneGroup(runeType, rarity, fromBatchModal) {
+  if (!authToken || runeBusy) return;
+  runeBusy = true;
+  render();
+  if (fromBatchModal && !$('runeMergeModal').hidden) openRuneMergeModal();
+  else if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
+  let nextModalId = null;
+  try {
+    const res = await fetch('/api/runes/merge_batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ mode: 'group', rune_type: runeType, rarity, all: true })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось слить группу рун', 'rn_mg_err');
+    runesData = data.state;
+    if (towerData) towerData.rune_shards = runesData.rune_shards;
+    toast(`Слито ${data.used_count} → ${fmtMergeSummary(data.created_by_rarity, data.refund_shards)}`, 'rn_mg_ok', 1);
+    if (!fromBatchModal) {
+      const sameLeft = (runesData.inventory || []).filter(x => x.rune_type === runeType && x.rarity === rarity);
+      nextModalId = sameLeft.length > 0 ? sameLeft[0].id : (data.first_created_id || null);
+    }
+  } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
+  finally {
+    runeBusy = false;
+    render();
+    if (fromBatchModal && !$('runeMergeModal').hidden) openRuneMergeModal();
+    else if (nextModalId != null) openRuneModal(nextModalId);
+    else if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
+  }
+}
+async function mergeRunesAll() {
+  if (!authToken || runeBusy) return;
+  runeBusy = true;
+  render();
+  if (!$('runeMergeModal').hidden) openRuneMergeModal();
+  try {
+    const res = await fetch('/api/runes/merge_batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ mode: 'all', max_target_rarity: runeMergeMaxRarity })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Нет доступных троек для слияния', 'rn_mg_err');
+    runesData = data.state;
+    if (towerData) towerData.rune_shards = runesData.rune_shards;
+    toast(`Слито ${data.used_count} → ${fmtMergeSummary(data.created_by_rarity, data.refund_shards)}`, 'rn_mg_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
+  finally {
+    runeBusy = false;
+    render();
+    if (!$('runeMergeModal').hidden) openRuneMergeModal();
   }
 }
 async function dismantleRune(runeId) {
