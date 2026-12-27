@@ -4847,7 +4847,7 @@ function renderForgeEnchants() {
   }
   const ed = enchantsData;
   const tot = ed.totals || { hp: 0, atk: 0, armor: 0 };
-  const gems = Number(state.gems || 0);
+  const ingots = Number(state.ingots || 0);
   const slots = ed.slots || [];
 
   const cardsHtml = slots.map(s => {
@@ -4874,8 +4874,8 @@ function renderForgeEnchants() {
   return `
     <div class="tower-res-bar">
       <div class="tower-res-pill">
-        ${gIcon('resources/mana_crystals.webp', 'md')}
-        <div style="min-width:0"><b>${fmt(gems)}</b><small>Кристаллы</small></div>
+        ${gIcon('resources/gold_bars.webp', 'md')}
+        <div style="min-width:0"><b>${fmt(ingots)}</b><small>Золотые слитки</small></div>
       </div>
       <div class="tower-res-pill">
         ${gIcon('battle/power_lightning.webp', 'md')}
@@ -4906,7 +4906,7 @@ function openEnchantModal(slotKey) {
   const curTier = Number(slot.tier || 0);
   const curTotalCost = Number(slot.current_total_cost || 0);
   const curPow = Number(slot.power || 0);
-  const gems = Number(state.gems || 0);
+  const ingots = Number(state.ingots || 0);
   const critPct = Number(enchantsData.crit_chance_pct || 12);
 
   const rowsHtml = ranks.map(r => {
@@ -4914,7 +4914,7 @@ function openEnchantModal(slotKey) {
     const isCurrent = r.tier === curTier;
     const cost = Math.max(0, Number(r.total_cost) - curTotalCost);
     const deltaPow = Math.max(0, Number(r.power || 0) - curPow);
-    const canBuy = !isPassed && !isCurrent && gems >= cost && !enchantBusy;
+    const canBuy = !isPassed && !isCurrent && ingots >= cost && !enchantBusy;
     const rowCls = `ench-rank-row tier-${r.tier}${isCurrent ? ' current' : ''}${isPassed ? ' passed' : ''}`;
     let rightHtml = '';
     if (isCurrent) {
@@ -4925,7 +4925,7 @@ function openEnchantModal(slotKey) {
       const strikeHtml = curTier > 0 ? `<span class="ench-strike">${fmt(r.total_cost)}</span>` : '';
       rightHtml = `
         <button type="button" class="btn btn-gold btn-sm" style="margin:0;white-space:nowrap;flex-shrink:0" ${canBuy ? '' : 'disabled'} onclick="upgradeSlotEnchant('${slot.slot_key}', ${r.tier})">
-          <span class="inline-token">${strikeHtml}${fmt(cost)} ${gIcon('resources/mana_crystals.webp', 'sm')}</span>
+          <span class="inline-token">${strikeHtml}${fmt(cost)} ${gIcon('resources/gold_bars.webp', 'sm')}</span>
         </button>`;
     }
     return `
@@ -4959,7 +4959,7 @@ function openEnchantModal(slotKey) {
     </div>
 
     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:.71rem;background:#0a0e17;border:1px solid var(--border);border-radius:8px;padding:5px 8px">
-      <span class="inline-token">Баланс: <b>${fmt(gems)}</b> ${gIcon('resources/mana_crystals.webp', 'sm')}</span>
+      <span class="inline-token">Баланс: <b>${fmt(ingots)}</b> ${gIcon('resources/gold_bars.webp', 'sm')}</span>
       <span style="color:#fde047;font-size:.65rem">Шанс бонуса +1 ранг: ${critPct}%</span>
     </div>
 
@@ -4982,7 +4982,7 @@ async function upgradeSlotEnchant(slotKey, targetTier) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Не удалось зачаровать слот', 'ench_err');
     enchantsData = data.state;
-    if (typeof data.gems === 'number') state.gems = data.gems;
+    if (typeof data.ingots === 'number') state.ingots = data.ingots;
     if (typeof data._rev === 'number') state._rev = data._rev;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     const rankObj = (enchantsData.ranks || []).find(r => r.tier === data.upgraded_to);

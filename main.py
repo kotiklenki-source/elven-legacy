@@ -4029,7 +4029,7 @@ async def api_runes_merge_batch(payload: RuneMergeBatchPayload, user: sqlite3.Ro
     }
 
 
-# ============ ЗАЧАРОВАНИЕ 14 СЛОТОВ (привязано к слоту, накопительная цена в кристаллах gems) ============
+# ============ ЗАЧАРОВАНИЕ 14 СЛОТОВ (привязано к слоту, накопительная цена в золотых слитках ingots) ============
 ENCHANT_MAX_TIER = 9
 ENCHANT_CRIT_CHANCE = 0.12  # 12% шанс получить бесплатный +1 бонусный ранг (при target_tier < 9)
 ENCHANT_RANKS: list[dict[str, Any]] = [
@@ -4129,8 +4129,8 @@ def get_user_enchants_payload(
         for r in ENCHANT_RANKS
     ]
     return {
-        "currency": "gems",
-        "gems": int((save_obj or {}).get("gems") or 0),
+        "currency": "ingots",
+        "ingots": int((save_obj or {}).get("ingots") or 0),
         "crit_chance_pct": int(round(ENCHANT_CRIT_CHANCE * 100)),
         "ranks": ranks_cfg,
         "slots": slots_list,
@@ -4172,9 +4172,9 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
             raise HTTPException(status_code=400, detail="Этот или более высокий ранг уже открыт для слота")
 
         cost = ENCHANT_TOTAL_COST[target_tier] - ENCHANT_TOTAL_COST[cur_tier]
-        cur_gems = int(save_obj.get("gems") or 0)
-        if cur_gems < cost:
-            raise HTTPException(status_code=400, detail=f"Недостаточно кристаллов (нужно {cost})")
+        cur_ingots = int(save_obj.get("ingots") or 0)
+        if cur_ingots < cost:
+            raise HTTPException(status_code=400, detail=f"Недостаточно золотых слитков (нужно {cost})")
 
         is_crit = False
         final_tier = target_tier
@@ -4192,7 +4192,7 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
             """,
             (user["id"], slot_key, final_tier),
         )
-        save_obj["gems"] = cur_gems - cost
+        save_obj["ingots"] = cur_ingots - cost
         save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -4212,7 +4212,7 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
         "paid": cost,
         "is_crit": is_crit,
         "delta_power": delta_power,
-        "gems": save_obj["gems"],
+        "ingots": save_obj["ingots"],
         "_rev": save_obj["_rev"],
         "total_power": total_pow,
         "state": new_state,
