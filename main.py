@@ -250,6 +250,17 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS user_slot_enchants (
+                user_id INTEGER NOT NULL,
+                slot_key TEXT NOT NULL,
+                tier INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, slot_key),
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS lord_talents (
                 user_id INTEGER PRIMARY KEY,
                 talents_json TEXT NOT NULL DEFAULT '{}',
@@ -541,6 +552,12 @@ def ensure_user_equipment(conn: sqlite3.Connection, user_id: int) -> None:
             )
 
 
+def calc_equip_pure_base_val(slot: dict[str, Any], tier_idx: int) -> float:
+    """Чистый базовый стат предмета по тиру (без заточки слота, шлифовки, чар и рун)."""
+    raw = slot["base"] * equip_tier_mult(tier_idx)
+    return round(raw, 1) if slot["stat"] == "crit" else int(round(raw))
+
+
 def calc_equip_main_val(slot: dict[str, Any], enh: int, tier_idx: int, rar_mult: float, polish_pct: int) -> float:
     t_mult = equip_tier_mult(tier_idx)
     raw = (slot["base"] + enh * slot["per"]) * t_mult * rar_mult * (polish_pct / 100.0)
@@ -627,6 +644,7 @@ def serialize_equip_item(row: sqlite3.Row, base_lord_stats: Optional[dict[str, f
         "polish_pct": polish,
         "main_stat_type": slot["stat"],
         "main_stat_val": main_val,
+        "base_main_stat_val": calc_equip_pure_base_val(slot, tier_idx),
         "bonus_stat_type": btype,
         "bonus_stat_val": bval,
         "pending": pending,
@@ -1595,6 +1613,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
         tower_payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
         runes_payload = get_user_runes_payload(conn, user["id"], save_obj, user["lord_level"])
+        enchants_payload = get_user_enchants_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
     return {
         "user_id": user["id"],
@@ -1608,6 +1627,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "talents": talents_payload,
         "tower": tower_payload,
         "runes": runes_payload,
+        "enchants": enchants_payload,
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
@@ -2743,8 +2763,9 @@ def compute_lord_stats(
     fallback_lord_lvl: int = 1,
     equip_totals_override: Optional[dict[str, Any]] = None,
     rune_totals_override: Optional[dict[str, Any]] = None,
+    enchant_totals_override: Optional[dict[str, Any]] = None,
 ) -> dict[str, float]:
-    """Единая формула итоговых статов Лорда: база + тренировка + 14 слотов + сеты + надетые руны + таланты."""
+    """Единая формула итоговых статов Лорда: база + тренировка + 14 слотов + сеты + руны + зачарование слотов + таланты."""
     p = save_obj.get("player") or {}
     lord_lvl = max(1, int(p.get("level") or fallback_lord_lvl or 1))
     tr = save_obj.get("training") or {}
@@ -2763,17 +2784,23 @@ def compute_lord_stats(
     else:
         rn = get_user_runes_totals(conn, user_id)
 
+    if enchant_totals_override is not None:
+        en = enchant_totals_override
+    else:
+        en = get_user_enchants_totals(conn, user_id)
+
     tal_payload = get_lord_talents_payload(conn, user_id, save_obj, lord_lvl)
     tb = tal_payload.get("bonuses") or {}
 
-    hp = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0) + float(rn.get("hp") or 0)
-    atk = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0) + float(rn.get("atk") or 0)
+    hp = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0) + float(rn.get("hp") or 0) + float(en.get("hp") or 0)
+    atk = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0) + float(rn.get("atk") or 0) + float(en.get("atk") or 0)
     armor = (
         16
         + (lord_lvl - 1) * 3
         + _eff_levels(tr_arm) * 5
         + float(eq.get("armor") or 0)
         + float(rn.get("armor") or 0)
+        + float(en.get("armor") or 0)
         + float(tb.get("armor_lord") or 0)
     )
     crit = (
@@ -3998,6 +4025,196 @@ async def api_runes_merge_batch(payload: RuneMergeBatchPayload, user: sqlite3.Ro
         "refund_shards": refund_shards,
         "remaining_in_group": remaining_in_group,
         "first_created_id": first_created_id,
+        "state": new_state,
+    }
+
+
+# ============ ЗАЧАРОВАНИЕ 14 СЛОТОВ (привязано к слоту, накопительная цена в кристаллах gems) ============
+ENCHANT_MAX_TIER = 9
+ENCHANT_CRIT_CHANCE = 0.12  # 12% шанс получить бесплатный +1 бонусный ранг (при target_tier < 9)
+ENCHANT_RANKS: list[dict[str, Any]] = [
+    {"tier": 1, "key": "junk",      "name": "Хлам",        "short": "Хлам",  "color": "#94a3b8", "hp": 20,   "atk": 3,   "armor": 2,   "total_cost": 50},
+    {"tier": 2, "key": "common",    "name": "Обычная",     "short": "Обыч.", "color": "#cbd5e1", "hp": 50,   "atk": 7,   "armor": 5,   "total_cost": 120},
+    {"tier": 3, "key": "uncommon",  "name": "Необычная",   "short": "Необ.", "color": "#4ade80", "hp": 100,  "atk": 14,  "armor": 10,  "total_cost": 240},
+    {"tier": 4, "key": "rare",      "name": "Редкая",      "short": "Редк.", "color": "#38bdf8", "hp": 180,  "atk": 25,  "armor": 18,  "total_cost": 420},
+    {"tier": 5, "key": "epic",      "name": "Эпическая",   "short": "Эпич.", "color": "#c084fc", "hp": 300,  "atk": 42,  "armor": 30,  "total_cost": 700},
+    {"tier": 6, "key": "legendary", "name": "Легендарная", "short": "Лег.",  "color": "#facc15", "hp": 500,  "atk": 70,  "armor": 50,  "total_cost": 1150},
+    {"tier": 7, "key": "mythic",    "name": "Мифическая",  "short": "Миф.",  "color": "#f43f5e", "hp": 850,  "atk": 120, "armor": 85,  "total_cost": 1850},
+    {"tier": 8, "key": "ancient",   "name": "Древняя",     "short": "Древ.", "color": "#22d3ee", "hp": 1400, "atk": 200, "armor": 140, "total_cost": 2900},
+    {"tier": 9, "key": "celestial", "name": "Небесная",    "short": "Неб.",  "color": "#fef08a", "hp": 2200, "atk": 320, "armor": 220, "total_cost": 4500},
+]
+ENCHANT_RANK_BY_TIER: dict[int, dict[str, Any]] = {r["tier"]: r for r in ENCHANT_RANKS}
+ENCHANT_TOTAL_COST: dict[int, int] = {0: 0, **{r["tier"]: r["total_cost"] for r in ENCHANT_RANKS}}
+
+
+class EnchantUpgradePayload(BaseModel):
+    slot_key: str
+    target_tier: int
+
+
+def enchant_tier_stats(tier: int) -> dict[str, int]:
+    r = ENCHANT_RANK_BY_TIER.get(int(tier or 0))
+    if not r:
+        return {"hp": 0, "atk": 0, "armor": 0}
+    return {"hp": int(r["hp"]), "atk": int(r["atk"]), "armor": int(r["armor"])}
+
+
+def enchant_tier_power(tier: int) -> int:
+    st = enchant_tier_stats(tier)
+    return int(round(st["hp"] * 0.25 + st["atk"] * 3.0 + st["armor"] * 2.0))
+
+
+def get_user_enchants_map(conn: sqlite3.Connection, user_id: int) -> dict[str, int]:
+    rows = conn.execute(
+        "SELECT slot_key, tier FROM user_slot_enchants WHERE user_id = ?",
+        (user_id,),
+    ).fetchall()
+    out: dict[str, int] = {}
+    for r in rows:
+        sk = str(r["slot_key"])
+        if sk in EQUIP_SLOT_MAP:
+            out[sk] = max(0, min(ENCHANT_MAX_TIER, int(r["tier"] or 0)))
+    return out
+
+
+def get_user_enchants_totals(conn: sqlite3.Connection, user_id: int) -> dict[str, int]:
+    emap = get_user_enchants_map(conn, user_id)
+    totals = {"hp": 0, "atk": 0, "armor": 0}
+    for tier in emap.values():
+        if tier > 0:
+            st = enchant_tier_stats(tier)
+            totals["hp"] += st["hp"]
+            totals["atk"] += st["atk"]
+            totals["armor"] += st["armor"]
+    return totals
+
+
+def get_user_enchants_payload(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: Optional[dict[str, Any]] = None,
+    fallback_lord_lvl: int = 1,
+) -> dict[str, Any]:
+    if save_obj is None:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user_id,)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        fallback_lord_lvl = int(urow["lord_level"] or 1) if urow else fallback_lord_lvl
+    emap = get_user_enchants_map(conn, user_id)
+    totals = {"hp": 0, "atk": 0, "armor": 0}
+    slots_list = []
+    for s in EQUIP_SLOTS:
+        sk = s["key"]
+        cur_tier = emap.get(sk, 0)
+        r_info = ENCHANT_RANK_BY_TIER.get(cur_tier)
+        st = enchant_tier_stats(cur_tier)
+        totals["hp"] += st["hp"]
+        totals["atk"] += st["atk"]
+        totals["armor"] += st["armor"]
+        slots_list.append({
+            "slot_key": sk,
+            "label": s["label"],
+            "side": s["side"],
+            "tier": cur_tier,
+            "rank_key": r_info["key"] if r_info else "none",
+            "rank_name": r_info["name"] if r_info else "Без чар",
+            "rank_short": r_info["short"] if r_info else "",
+            "rank_color": r_info["color"] if r_info else "#475569",
+            "current_total_cost": ENCHANT_TOTAL_COST[cur_tier],
+            "stats": st,
+            "power": enchant_tier_power(cur_tier),
+        })
+    power_bonus = int(round(totals["hp"] * 0.25 + totals["atk"] * 3.0 + totals["armor"] * 2.0))
+    ranks_cfg = [
+        {**r, "power": enchant_tier_power(r["tier"])}
+        for r in ENCHANT_RANKS
+    ]
+    return {
+        "currency": "gems",
+        "gems": int((save_obj or {}).get("gems") or 0),
+        "crit_chance_pct": int(round(ENCHANT_CRIT_CHANCE * 100)),
+        "ranks": ranks_cfg,
+        "slots": slots_list,
+        "totals": totals,
+        "power_bonus": power_bonus,
+    }
+
+
+@app.get("/api/enchants/state")
+async def api_enchants_state(user: sqlite3.Row = Depends(get_current_user)):
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        payload = get_user_enchants_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return payload
+
+
+@app.post("/api/enchants/upgrade")
+async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row = Depends(get_current_user)):
+    slot_key = str(payload.slot_key or "").strip()
+    if slot_key not in EQUIP_SLOT_MAP:
+        raise HTTPException(status_code=400, detail="Неизвестный слот экипировки")
+    target_tier = int(payload.target_tier or 0)
+    if target_tier < 1 or target_tier > ENCHANT_MAX_TIER:
+        raise HTTPException(status_code=400, detail=f"Неверный ранг зачарования (1–{ENCHANT_MAX_TIER})")
+
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+
+        row = conn.execute(
+            "SELECT tier FROM user_slot_enchants WHERE user_id = ? AND slot_key = ?",
+            (user["id"], slot_key),
+        ).fetchone()
+        cur_tier = max(0, min(ENCHANT_MAX_TIER, int(row["tier"] or 0))) if row else 0
+        if target_tier <= cur_tier:
+            raise HTTPException(status_code=400, detail="Этот или более высокий ранг уже открыт для слота")
+
+        cost = ENCHANT_TOTAL_COST[target_tier] - ENCHANT_TOTAL_COST[cur_tier]
+        cur_gems = int(save_obj.get("gems") or 0)
+        if cur_gems < cost:
+            raise HTTPException(status_code=400, detail=f"Недостаточно кристаллов (нужно {cost})")
+
+        is_crit = False
+        final_tier = target_tier
+        if target_tier < ENCHANT_MAX_TIER and random.random() < ENCHANT_CRIT_CHANCE:
+            is_crit = True
+            final_tier = min(ENCHANT_MAX_TIER, target_tier + 1)
+
+        pow_before = calc_lord_power_from_stats(compute_lord_stats(conn, user["id"], save_obj, lord_lvl))
+
+        conn.execute(
+            """
+            INSERT INTO user_slot_enchants (user_id, slot_key, tier)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id, slot_key) DO UPDATE SET tier = excluded.tier
+            """,
+            (user["id"], slot_key, final_tier),
+        )
+        save_obj["gems"] = cur_gems - cost
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
+        delta_power = total_pow - pow_before
+        new_state = get_user_enchants_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+
+    return {
+        "ok": True,
+        "slot_key": slot_key,
+        "upgraded_from": cur_tier,
+        "upgraded_to": final_tier,
+        "target_tier": target_tier,
+        "paid": cost,
+        "is_crit": is_crit,
+        "delta_power": delta_power,
+        "gems": save_obj["gems"],
+        "_rev": save_obj["_rev"],
+        "total_power": total_pow,
         "state": new_state,
     }
 

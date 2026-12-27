@@ -53,6 +53,9 @@ let towerSubTab = 'climb';
 let towerBattleSpeed = 1;
 let runesData = null;
 let runeBusy = false;
+let enchantsData = null;
+let enchantBusy = false;
+let openEnchantSlot = null;
 let runeModalSocket = 1;
 let openRuneModalId = null;
 let runeMergeMaxRarity = 'ancient';
@@ -66,7 +69,7 @@ const ui = {
   heroSub: 'equip',
   citySub: null,
   trainSub: 'stats',
-  forgeTab: 'enhance',
+  forgeTab: 'polish',
   shopTierIdx: null,
   equipSlot: null,
   clanEmblem: '🦅',
@@ -538,11 +541,19 @@ function lordEquipTotals() {
 function lordRuneTotals() {
   return (runesData && runesData.totals) || { hp: 0, atk: 0, armor: 0, crit_pct: 0 };
 }
+function lordEnchantTotals() {
+  return (enchantsData && enchantsData.totals) || { hp: 0, atk: 0, armor: 0 };
+}
+function lordEnchantSlotMap() {
+  const m = {};
+  for (const s of ((enchantsData && enchantsData.slots) || [])) m[s.slot_key] = s;
+  return m;
+}
 function buildLord() {
-  const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals(), rn = lordRuneTotals(), tb = lordTalentBonuses();
-  const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0) + (rn.hp || 0);
-  const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0) + (rn.atk || 0);
-  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + (rn.armor || 0) + tb.armor_lord;
+  const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals(), rn = lordRuneTotals(), en = lordEnchantTotals(), tb = lordTalentBonuses();
+  const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0) + (rn.hp || 0) + (en.hp || 0);
+  const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0) + (rn.atk || 0) + (en.atk || 0);
+  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0) + tb.armor_lord;
   const crit = 0.08 + tr.crit * 0.002 + ((eq.crit_pct || 0) + (rn.crit_pct || 0)) / 100;
   const fx = emptyFx();
   fx.regen = 0.03;
@@ -1239,9 +1250,15 @@ function go(tab, sub) {
   if (tab === 'campaign') ui.chapter = currentCampaignChapter();
   if (tab === 'hunt') ui.huntLootHtml = '';
   if (tab === 'hero') {
-    ui.tab = 'hero';
-    ui.heroSub = ['equip', 'runes', 'custom', 'profile'].includes(sub) ? sub : (['equip', 'runes', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip');
-    ui.citySub = null;
+    if (sub === 'runes') {
+      ui.tab = 'city';
+      ui.citySub = 'forge';
+      ui.forgeTab = 'runes';
+    } else {
+      ui.tab = 'hero';
+      ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : (['equip', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip');
+      ui.citySub = null;
+    }
   } else if (tab === 'city') {
     ui.tab = 'city';
     const validCitySubs = ['army', 'training', 'forge', 'shop', 'buildings', 'alchemy'];
@@ -1264,18 +1281,32 @@ function go(tab, sub) {
     fetchTower(true);
     if (towerSubTab === 'leaderboard') fetchTowerLeaderboard(true);
   }
-  if (tab === 'hero' && authToken) {
+  if (ui.tab === 'hero' && authToken) {
     fetchEquipment();
-    fetchRunes(true);
+    fetchRunes();
+    fetchEnchants();
+  }
+  if (ui.tab === 'city' && ui.citySub === 'forge' && authToken) {
+    fetchEquipment();
+    fetchRunes(ui.forgeTab === 'runes');
+    fetchEnchants(ui.forgeTab === 'enchant');
   }
 }
 function setHeroSub(sub) {
   ui.cardId = null;
-  ui.heroSub = ['equip', 'runes', 'custom', 'profile'].includes(sub) ? sub : 'equip';
+  ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : 'equip';
+  render();
+  if (authToken && ui.heroSub === 'equip') {
+    fetchEquipment(); fetchRunes(); fetchEnchants();
+  }
+}
+function setForgeTab(ft) {
+  ui.forgeTab = ['polish', 'enchant', 'runes'].includes(ft) ? ft : 'polish';
   render();
   if (authToken) {
-    if (ui.heroSub === 'runes') fetchRunes(true);
-    else if (ui.heroSub === 'equip') { fetchEquipment(); fetchRunes(); }
+    if (ui.forgeTab === 'runes') fetchRunes(true);
+    else if (ui.forgeTab === 'enchant') fetchEnchants(true);
+    else fetchEquipment();
   }
 }
 
@@ -1286,6 +1317,7 @@ function buildRouteHash() {
     if (!ui.citySub) return '#city';
     if (ui.citySub === 'army' && ui.cardId) return `#city/army/${ui.cardId}`;
     if (ui.citySub === 'training' && ui.trainSub === 'talents') return '#city/training/talents';
+    if (ui.citySub === 'forge' && ui.forgeTab) return `#city/forge/${ui.forgeTab}`;
     return `#city/${ui.citySub}`;
   }
   return `#${ui.tab || 'citadel'}`;
@@ -1316,14 +1348,22 @@ function applyRouteParts(tab, sub, extra) {
   if (tab === 'training') { tab = 'city'; sub = 'training'; }
   ui.tab = tab;
   if (tab === 'hero') {
-    ui.heroSub = ['equip', 'runes', 'custom', 'profile'].includes(sub) ? sub : 'equip';
-    ui.citySub = null;
-    ui.cardId = null;
+    if (sub === 'runes') {
+      ui.tab = 'city';
+      ui.citySub = 'forge';
+      ui.forgeTab = 'runes';
+      ui.cardId = null;
+    } else {
+      ui.heroSub = ['equip', 'custom', 'profile'].includes(sub) ? sub : 'equip';
+      ui.citySub = null;
+      ui.cardId = null;
+    }
   } else if (tab === 'city') {
     const validCitySubs = ['army', 'training', 'forge', 'shop', 'buildings', 'alchemy'];
     ui.citySub = validCitySubs.includes(sub) ? sub : null;
     ui.cardId = (ui.citySub === 'army' && extra) ? extra : null;
     if (ui.citySub === 'training' && (extra === 'talents' || extra === 'stats')) ui.trainSub = extra;
+    if (ui.citySub === 'forge' && ['polish', 'enchant', 'runes'].includes(extra)) ui.forgeTab = extra;
   } else {
     ui.citySub = null;
     ui.cardId = null;
@@ -1337,7 +1377,7 @@ function restoreRouteState() {
       const p = JSON.parse(raw);
       if (p && applyRouteParts(p.tab, p.tab === 'hero' ? p.heroSub : p.citySub, p.cardId)) {
         if (p.trainSub === 'talents' || p.trainSub === 'stats') ui.trainSub = p.trainSub;
-        if (p.forgeTab === 'enhance' || p.forgeTab === 'polish') ui.forgeTab = p.forgeTab;
+        if (['polish', 'enchant', 'runes'].includes(p.forgeTab)) ui.forgeTab = p.forgeTab;
         if (typeof p.shopTierIdx === 'number' || p.shopTierIdx === null) ui.shopTierIdx = p.shopTierIdx;
       }
     }
@@ -2429,6 +2469,12 @@ function openCitySub(sub) {
   ui.citySub = sub || null;
   ui.cardId = null;
   if (sub === 'shop') ui.shopTierIdx = null;
+  if (ui.citySub === 'forge' && authToken) {
+    fetchEquipment();
+    fetchRunes(ui.forgeTab === 'runes');
+    fetchEnchants(ui.forgeTab === 'enchant');
+  }
+  if (ui.citySub === 'shop' && authToken) fetchEquipment();
   render();
   window.scrollTo(0, 0);
 }
@@ -2469,7 +2515,7 @@ function renderCity() {
       sub: 'forge',
       icon: gIcon('equipment/city_forge.webp', 'lg'),
       title: 'Кузница',
-      subTxt: 'Заточка +0..+15 и Шлифовка',
+      subTxt: 'Шлифовка, Зачарование и Руны',
       status: `${totalEnh} зат.`,
       badge: pendingPol ? `${pendingPol}` : '',
       badgeCls: 'amber'
@@ -2535,25 +2581,34 @@ function renderCityShop() {
     return `<button class="chip ${t.tier_index === selTier.tier_index ? 'active' : ''}" style="border-color:${t.tier_index === selTier.tier_index ? t.color : ''}" onclick="ui.shopTierIdx=${t.tier_index};render()">${lk ? '🔒 ' : ''}Ур. ${t.req_level}</button>`;
   }).join('');
 
-  const rarMult = { 1: 1.0, 2: 1.2, 3: 1.45, 4: 1.75, 5: 2.15 };
   const slotBase = {
-    helmet: [4, 3], shoulders: [45, 24], chest: [70, 36], cloak: [3, 2], gloves: [6, 4], belt: [40, 20], boots: [35, 18],
-    weapon: [12, 7], offhand: [6, 4], amulet: [50, 26], ring1: [1.5, 0.6], ring2: [9, 5], bracelet: [1.2, 0.5], relic: [11, 6]
+    helmet: 4, shoulders: 45, chest: 70, cloak: 3, gloves: 6, belt: 40, boots: 35,
+    weapon: 12, offhand: 6, amulet: 50, ring1: 1.5, ring2: 9, bracelet: 1.2, relic: 11
   };
+  const statTitle = { hp: 'Здоровье', atk: 'Атака', armor: 'Броня', crit: 'Крит' };
 
   const list = items.map(it => {
     const curTier = it.tier_index || 0;
     const isEquipped = curTier === selTier.tier_index;
     const isPassed = curTier > selTier.tier_index;
-    const [b0, per] = slotBase[it.slot_key] || [10, 5];
+    const b0 = slotBase[it.slot_key] || 10;
     const enh = it.enhance_level || 0;
-    const rm = rarMult[it.rarity || 1] || 1.0;
-    const newMainRaw = (b0 + enh * per) * selTier.mult * rm * 0.60;
-    const newMain = it.main_stat_type === 'crit' ? +newMainRaw.toFixed(1) : Math.round(newMainRaw);
-    const curRawAt60 = (b0 + enh * per) * (tiers[curTier] ? tiers[curTier].mult : 1) * rm * 0.60;
-    const deltaRaw = newMainRaw - curRawAt60;
+    // Сравнение СТРОГО по чистым БАЗОВЫМ статам предмета (без заточки слота, шлифовки, чар и рун)
+    const curBaseRaw = it.base_main_stat_val != null ? Number(it.base_main_stat_val) : (b0 * (tiers[curTier] ? tiers[curTier].mult : 1));
+    const newBaseRaw = b0 * selTier.mult;
+    const curBase = it.main_stat_type === 'crit' ? +curBaseRaw.toFixed(1) : Math.round(curBaseRaw);
+    const newBase = it.main_stat_type === 'crit' ? +newBaseRaw.toFixed(1) : Math.round(newBaseRaw);
+    const deltaRaw = newBase - curBase;
     const delta = it.main_stat_type === 'crit' ? +deltaRaw.toFixed(1) : Math.round(deltaRaw);
     const meta = EQUIP_STAT_META[it.main_stat_type] || EQUIP_STAT_META.hp;
+    const sName = statTitle[it.main_stat_type] || meta.label;
+    const deltaHtml = isEquipped
+      ? ''
+      : (delta > 0
+        ? `<span class="inline-token" style="color:#4ade80;font-weight:700">${sName}: +${delta}${meta.suf}</span>`
+        : (delta < 0
+          ? `<span class="inline-token" style="color:#f87171;font-weight:700">${sName}: ${delta}${meta.suf}</span>`
+          : `<span class="muted">${sName}: 0</span>`));
     const cost = selTier.cost || { gold: 0, ore: 0, ingots: 0 };
     const canBuy = !tierLocked && !isEquipped && !isPassed && state.gold >= cost.gold && state.ore >= cost.ore && state.ingots >= cost.ingots;
     const costHtml = [
@@ -2576,10 +2631,11 @@ function renderCityShop() {
         </div>
         <div style="flex:1;min-width:0">
           <div style="font-weight:700;font-size:.82rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${it.label} · ${selTier.epoch}</div>
-          <div style="font-size:.72rem;display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center">
-            ${fmtEquipStat(it.main_stat_type, newMain)}
-            ${delta > 0 ? `<span class="inline-token" style="color:#4ade80;font-weight:700">+${delta}${meta.suf} ${meta.label}</span>` : ''}
+          <div style="font-size:.71rem;display:flex;flex-wrap:wrap;gap:3px 7px;align-items:center">
+            <span class="muted">База: <b style="color:#e2e8f0">${fmtEquipStat(it.main_stat_type, newBase)}</b></span>
+            ${deltaHtml}
           </div>
+          ${!isEquipped ? '<div class="muted" style="font-size:.61rem;margin-top:1px">Зачарование слота сохранится</div>' : ''}
         </div>
         <div style="flex-shrink:0">${actionHtml}</div>
       </div>`;
@@ -2603,7 +2659,7 @@ function renderCityShop() {
         ${selSet ? `<span class="b-lvl">Собрано: ${selSet.equipped_count}/14</span>` : ''}
       </div>
       ${setPills ? `<div class="set-pills" style="margin:5px 0 4px">${setPills}</div>` : ''}
-      <div class="muted">Заточка (+X) и редкость сохраняются при покупке! Шлифовка сбрасывается до 60%.</div>
+      <div class="muted">Сравнение строго по базовым статам вещи. Заточка (+X), редкость и зачарование слота сохраняются при покупке!</div>
     </div>
     ${list}`;
 }
@@ -2628,64 +2684,78 @@ async function buyEquipTier(slotKey, reqLevel) {
 }
 
 function renderCityForge() {
+  const curTab = ['polish', 'enchant', 'runes'].includes(ui.forgeTab) ? ui.forgeTab : 'polish';
+  const headHtml = `
+    <div class="screen-head">
+      <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('equipment/city_forge.webp', 'md')} Кузница</b>
+      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button>
+    </div>
+    <div class="forge-tabs">
+      <button type="button" class="sub-tab ${curTab === 'polish' ? 'active' : ''}" onclick="setForgeTab('polish')">Шлифовка</button>
+      <button type="button" class="sub-tab ${curTab === 'enchant' ? 'active' : ''}" onclick="setForgeTab('enchant')">Зачарование</button>
+      <button type="button" class="sub-tab ${curTab === 'runes' ? 'active' : ''}" onclick="setForgeTab('runes')">Руны</button>
+    </div>`;
+
+  if (curTab === 'runes') {
+    return headHtml + renderHeroRunes();
+  }
+  if (curTab === 'enchant') {
+    return headHtml + renderForgeEnchants();
+  }
+
   const items = (lordEquip && lordEquip.items) || [];
   if (!items.length) {
     if (authToken) fetchEquipment();
-    return `<div class="screen-head"><b>${gIcon('equipment/city_forge.webp', 'md')} Кузница</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div><div class="panel muted">Загрузка кузницы…</div>`;
+    return `${headHtml}<div class="panel muted">Загрузка кузницы…</div>`;
   }
-  const isEnh = ui.forgeTab !== 'polish';
+  const emap = lordEnchantSlotMap();
   const list = items.map(it => {
     const enhMax = it.enhance_level >= 15;
     const canEnh = !enhMax && state.gold >= it.enhance_cost.gold && state.ore >= it.enhance_cost.ore;
     const canPol = state.gold >= it.polish_cost.gold && state.ingots >= it.polish_cost.ingots;
+    const es = emap[it.slot_key];
+    const enchTag = (es && es.tier > 0) ? ` · <span style="color:${es.rank_color};font-weight:700">${es.rank_short}</span>` : '';
 
-    let bodyHtml = '';
-    if (isEnh) {
-      bodyHtml = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-          <div style="font-size:.74rem">
-            <span class="inline-token" style="color:${it.rarity_color}">${rarityDot(it.rarity || 1)} ${it.rarity_name}</span> · Ур.${it.req_level || 1} (${it.epoch_name || 'Кожа следопыта'})
+    let polHtml = '';
+    if (it.pending) {
+      const pd = Number(it.pending.power_delta || 0);
+      const deltaCls = pd > 0 ? 'pos' : (pd < 0 ? 'neg' : 'zero');
+      const deltaTxt = pd > 0 ? `+${fmt(pd)} Силы` : (pd < 0 ? `−${fmt(Math.abs(pd))} Силы` : '0 Силы');
+      const curBetter = pd < 0;
+      const newBetter = pd > 0;
+      const pendMainVal = it.pending.main_stat_val != null ? it.pending.main_stat_val : it.main_stat_val;
+      polHtml = `
+        <div class="equip-compare" style="margin:6px 0">
+          <div class="equip-cmp-box ${curBetter ? 'better' : ''}">
+            <div class="muted"><b>Текущее · ${it.polish_pct}%</b></div>
+            <div style="font-size:.72rem;margin-top:2px">База: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b></div>
+            <div style="font-size:.72rem">Доп.: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></div>
           </div>
-          ${enhMax
-            ? `<span class="b-lvl max">МАКС +15</span>`
-            : `<button class="btn btn-sm" ${canEnh && !equipBusy ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
+          <div class="equip-cmp-box new ${newBetter ? 'better' : ''}">
+            <div style="color:#7dd3fc"><b>Новое · ${it.pending.polish_pct}%</b></div>
+            <div style="font-size:.72rem;margin-top:2px">База: <b>${fmtEquipStat(it.main_stat_type, pendMainVal)}</b></div>
+            <div style="font-size:.72rem">Доп.: <b>${fmtEquipStat(it.pending.bonus_stat_type, it.pending.bonus_stat_val)}</b></div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:center;margin-bottom:7px">
+          <span class="pow-delta ${deltaCls}">${gIcon('battle/power_lightning.webp', 'sm')} ${deltaTxt}</span>
+        </div>
+        <div class="row">
+          <button type="button" class="btn btn-patrol-start btn-sm" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять</button>
+          <button type="button" class="btn tower-modal-close btn-sm" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', false)">✕ Отклонить</button>
         </div>`;
     } else {
-      if (it.pending) {
-        const pd = Number(it.pending.power_delta || 0);
-        const deltaCls = pd > 0 ? 'pos' : (pd < 0 ? 'neg' : 'zero');
-        const deltaTxt = pd > 0 ? `+${fmt(pd)} Силы` : (pd < 0 ? `−${fmt(Math.abs(pd))} Силы` : '0 Силы');
-        const curBetter = pd < 0;
-        const newBetter = pd > 0;
-        const pendMainVal = it.pending.main_stat_val != null ? it.pending.main_stat_val : it.main_stat_val;
-        bodyHtml = `
-          <div class="equip-compare" style="margin:6px 0">
-            <div class="equip-cmp-box ${curBetter ? 'better' : ''}">
-              <div class="muted"><b>Текущее · ${it.polish_pct}%</b></div>
-              <div style="font-size:.72rem;margin-top:2px">База: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b></div>
-              <div style="font-size:.72rem">Доп.: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></div>
-            </div>
-            <div class="equip-cmp-box new ${newBetter ? 'better' : ''}">
-              <div style="color:#7dd3fc"><b>Новое · ${it.pending.polish_pct}%</b></div>
-              <div style="font-size:.72rem;margin-top:2px">База: <b>${fmtEquipStat(it.main_stat_type, pendMainVal)}</b></div>
-              <div style="font-size:.72rem">Доп.: <b>${fmtEquipStat(it.pending.bonus_stat_type, it.pending.bonus_stat_val)}</b></div>
-            </div>
-          </div>
-          <div style="display:flex;justify-content:center;margin-bottom:7px">
-            <span class="pow-delta ${deltaCls}">${gIcon('battle/power_lightning.webp', 'sm')} ${deltaTxt}</span>
-          </div>
-          <div class="row">
-            <button type="button" class="btn btn-patrol-start btn-sm" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять</button>
-            <button type="button" class="btn tower-modal-close btn-sm" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', false)">✕ Отклонить</button>
-          </div>`;
-      } else {
-        bodyHtml = `
-          <div style="font-size:.74rem;margin-bottom:7px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
-            <span>Качество: <b>${it.polish_pct}%</b></span>
-            <span>Доп.: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></span>
-          </div>
-          <button type="button" class="btn btn-gold btn-sm" style="width:100%;margin:0" ${canPol && !equipBusy ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>`;
-      }
+      polHtml = `
+        <div style="font-size:.73rem;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px">
+          <span>Шлифовка: <b>${it.polish_pct}%</b></span>
+          <span>Доп.: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></span>
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="btn btn-gold btn-sm" style="margin:0;flex:1" ${canPol && !equipBusy ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>
+          ${enhMax
+            ? `<span class="b-lvl max" style="align-self:center">+15</span>`
+            : `<button type="button" class="btn btn-sm" style="margin:0;flex:0 0 auto" ${canEnh && !equipBusy ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">+${it.enhance_level + 1} (${it.enhance_cost.ore} ⛏️)</button>`}
+        </div>`;
     }
 
     return `
@@ -2697,23 +2767,15 @@ function renderCityForge() {
           </div>
           <div style="flex:1;min-width:0">
             <b style="font-size:.82rem">${it.name}</b>
-            <div class="muted" style="font-size:.71rem">База: <b style="color:#e2e8f0">${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b> · Ур.${it.req_level || 1}</div>
+            <div class="muted" style="font-size:.7rem">Стат: <b style="color:#e2e8f0">${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b> · Ур.${it.req_level || 1}${enchTag}</div>
           </div>
         </div>
-        ${bodyHtml}
+        ${polHtml}
       </div>`;
   }).join('');
 
-  return `
-    <div class="screen-head">
-      <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('equipment/city_forge.webp', 'md')} Кузница</b>
-      <button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button>
-    </div>
+  return `${headHtml}
     <div class="local-res-bar">${pill('🪙', state.gold, 'Золото')}${pill('⛏️', state.ore, 'Железная руда')}${pill('🟨', state.ingots, 'Золотые слитки', 'ingot-pill')}</div>
-    <div class="sub-tabs">
-      <button class="sub-tab ${isEnh ? 'active' : ''}" onclick="ui.forgeTab='enhance';render()">Заточка (+0..+15)</button>
-      <button class="sub-tab ${!isEnh ? 'active' : ''}" onclick="ui.forgeTab='polish';render()">Шлифовка (60–100%)</button>
-    </div>
     ${list}`;
 }
 
@@ -2979,17 +3041,16 @@ function renderInventory() {
 }
 
 function renderHero() {
-  const curSub = ['equip', 'runes', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip';
+  const curSub = ['equip', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip';
   const subBar = `
-    <div class="sub-tabs four">
+    <div class="sub-tabs">
       <button class="sub-tab ${curSub === 'equip' ? 'active' : ''}" onclick="setHeroSub('equip')">${gIcon('equipment/chest.webp', 'sm')} Снаряжение</button>
-      <button class="sub-tab ${curSub === 'runes' ? 'active' : ''}" onclick="setHeroSub('runes')">${gIcon('resources/rune_shards.webp', 'sm')} Руны</button>
       <button class="sub-tab ${curSub === 'custom' ? 'active' : ''}" onclick="setHeroSub('custom')">${gIcon('battle/lord_vip.webp', 'sm')} Вид</button>
       <button class="sub-tab ${curSub === 'profile' ? 'active' : ''}" onclick="setHeroSub('profile')">${gIcon('resources/lord_crown.webp', 'sm')} Профиль</button>
     </div>`;
   const body = curSub === 'equip'
     ? renderEquipment()
-    : (curSub === 'runes' ? renderHeroRunes() : (curSub === 'custom' ? renderHeroCustom() : renderHeroProfile()));
+    : (curSub === 'custom' ? renderHeroCustom() : renderHeroProfile());
   return subBar + body;
 }
 
@@ -3117,18 +3178,28 @@ function renderEquipment() {
   const right = items.filter(x => x.side === 'right');
   const eq = lordEquipTotals();
   const av = lordAvatarObj(), fr = lordFrameObj();
-  const slotHtml = it => `
-    <button type="button" class="equip-slot epoch-${it.set_key || 'scout'}" style="border-color:${it.rarity_color}" title="${it.name} (+${it.enhance_level})" onclick="openEquipModal('${it.slot_key}')">
-      <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=9" alt="${it.label}">
-      <span class="equip-enh">+${it.enhance_level}</span>
-      <span class="equip-pol">${it.polish_pct}%</span>
-      ${it.pending ? '<span class="equip-pend-dot" title="Есть новая шлифовка"></span>' : ''}
-    </button>`;
+  const emap = lordEnchantSlotMap();
+  const slotHtml = it => {
+    const es = emap[it.slot_key];
+    const enchBadge = (es && es.tier > 0)
+      ? `<span class="equip-ench-badge" style="color:${es.rank_color}">${es.rank_short}</span>`
+      : '';
+    return `
+      <button type="button" class="equip-slot epoch-${it.set_key || 'scout'}" style="border-color:${it.rarity_color}" title="${it.name} (+${it.enhance_level})" onclick="openEquipModal('${it.slot_key}')">
+        <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=9" alt="${it.label}">
+        <span class="equip-enh">+${it.enhance_level}</span>
+        <span class="equip-pol">${it.polish_pct}%</span>
+        ${enchBadge}
+        ${it.pending ? '<span class="equip-pend-dot" title="Есть новая шлифовка"></span>' : ''}
+      </button>`;
+  };
   const rn = lordRuneTotals();
+  const en = lordEnchantTotals();
   const rnHas = (rn.hp || 0) > 0 || (rn.atk || 0) > 0 || (rn.armor || 0) > 0 || (rn.crit_pct || 0) > 0;
-  const combHp = (eq.hp || 0) + (rn.hp || 0);
-  const combAtk = (eq.atk || 0) + (rn.atk || 0);
-  const combArm = (eq.armor || 0) + (rn.armor || 0);
+  const enHas = (en.hp || 0) > 0 || (en.atk || 0) > 0 || (en.armor || 0) > 0;
+  const combHp = (eq.hp || 0) + (rn.hp || 0) + (en.hp || 0);
+  const combAtk = (eq.atk || 0) + (rn.atk || 0) + (en.atk || 0);
+  const combArm = (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0);
   const combCrit = Number(eq.crit_pct || 0) + Number(rn.crit_pct || 0);
   const sets = ((lordEquip && lordEquip.sets) || []).filter(s => s.equipped_count > 0);
   const setsHtml = sets.length ? `
@@ -3162,15 +3233,16 @@ function renderEquipment() {
           <b style="font-size:.86rem">${lordDisplayName()}</b>
           <div class="muted"><span class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Сила Лорда: <b style="color:#4ade80">${fmt(lordPower())}</b></span></div>
         </div>
-        <div style="font-size:.67rem;color:var(--muted);font-weight:700">Бонус от 14 слотов, сетов и рун:</div>
+        <div style="font-size:.67rem;color:var(--muted);font-weight:700">Бонус от экипировки, сетов, рун и чар:</div>
         <div class="equip-totals">
           <div class="equip-tot-pill">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(combHp)}</b></div>
           <div class="equip-tot-pill">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(combAtk)}</b></div>
           <div class="equip-tot-pill">${gIcon('battle/defense.webp', 'sm')} <b>+${fmt(combArm)}</b></div>
           <div class="equip-tot-pill">${gIcon('battle/target_crit.webp', 'sm')} <b>+${combCrit.toFixed(1)}%</b></div>
         </div>
-        ${rnHas ? `<div style="font-size:.62rem;color:#2dd4bf;line-height:1.25">в т.ч. от рун: ${[rn.hp ? `+${fmt(rn.hp)} HP` : '', rn.atk ? `+${fmt(rn.atk)} АТК` : '', rn.armor ? `+${rn.armor} Бр.` : '', rn.crit_pct ? `+${Number(rn.crit_pct).toFixed(1)}% Кр.` : ''].filter(Boolean).join(' · ')}</div>` : ''}
-        <div class="muted" style="font-size:.65rem;line-height:1.3">Нажми на слот для заточки (+15) и шлифовки (60–100%).</div>
+        ${rnHas ? `<div style="font-size:.62rem;color:#2dd4bf;line-height:1.25">руны: ${[rn.hp ? `+${fmt(rn.hp)} HP` : '', rn.atk ? `+${fmt(rn.atk)} АТК` : '', rn.armor ? `+${rn.armor} Бр.` : '', rn.crit_pct ? `+${Number(rn.crit_pct).toFixed(1)}% Кр.` : ''].filter(Boolean).join(' · ')}</div>` : ''}
+        ${enHas ? `<div style="font-size:.62rem;color:#facc15;line-height:1.25">чары: ${[`+${fmt(en.hp)} HP`, `+${fmt(en.atk)} АТК`, `+${fmt(en.armor)} Бр.`].join(' · ')}</div>` : ''}
+        <div class="muted" style="font-size:.64rem;line-height:1.3">Руны и Зачарование слотов — в «Город → Кузница».</div>
       </div>
       <div class="equip-col">${right.map(slotHtml).join('')}</div>
     </div>
@@ -3234,8 +3306,13 @@ function renderEquipModal() {
     </div>
 
     <div class="panel" style="margin-bottom:8px;padding:9px">
-      <div style="font-size:.78rem;margin-bottom:4px">Базовый стат: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b></div>
+      <div style="font-size:.78rem;margin-bottom:4px">Итоговый стат вещи: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b>${it.base_main_stat_val != null ? ` <span class="muted">(чистая база: ${fmtEquipStat(it.main_stat_type, it.base_main_stat_val)})</span>` : ''}</div>
       <div style="font-size:.78rem">Шлифовка <b>${it.polish_pct}%</b> · Доп. стат: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></div>
+      ${(() => {
+        const es = lordEnchantSlotMap()[it.slot_key];
+        if (!es || !es.tier) return '';
+        return `<div style="font-size:.73rem;margin-top:4px;color:${es.rank_color}">Зачарование слота: <b>${es.rank_name}</b> (+${fmt(es.stats.hp)} HP · +${fmt(es.stats.atk)} АТК · +${fmt(es.stats.armor)} Бр.)</div>`;
+      })()}
     </div>
 
     <div class="panel" style="margin-bottom:8px;padding:9px">
@@ -4745,6 +4822,187 @@ function fmtRuneStatsRich(st) {
     st.crit_pct ? `<span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} <b>+${Number(st.crit_pct).toFixed(1)}%</b></span>` : ''
   ].filter(Boolean).join(' ');
 }
+// ===== ЗАЧАРОВАНИЕ 14 СЛОТОВ (Кузница -> Зачарование + #enchantModal) =====
+async function fetchEnchants(forceRender = false) {
+  if (!authToken) return;
+  try {
+    const res = await fetch('/api/enchants/state', { headers: { 'Authorization': 'Bearer ' + authToken } });
+    if (res.ok) {
+      const had = !!enchantsData;
+      enchantsData = await res.json();
+      if (forceRender || !had) render();
+      if (!$('enchantModal').hidden && openEnchantSlot) openEnchantModal(openEnchantSlot);
+    }
+  } catch (e) { }
+}
+function closeEnchantModal() {
+  openEnchantSlot = null;
+  const m = $('enchantModal');
+  if (m) m.hidden = true;
+}
+function renderForgeEnchants() {
+  if (!enchantsData && authToken) fetchEnchants(true);
+  if (!enchantsData) {
+    return `<div class="panel muted">Загрузка зачарования слотов…</div>`;
+  }
+  const ed = enchantsData;
+  const tot = ed.totals || { hp: 0, atk: 0, armor: 0 };
+  const gems = Number(state.gems || 0);
+  const slots = ed.slots || [];
+
+  const cardsHtml = slots.map(s => {
+    const isMax = Number(s.tier) >= 9;
+    const stTxt = s.tier > 0
+      ? `+${fmt(s.stats.hp)} HP · +${fmt(s.stats.atk)} АТК · +${fmt(s.stats.armor)} Бр.`
+      : 'Нет бонусов (выберите ранг)';
+    return `
+      <div class="ench-card tier-${s.tier}" style="border-color:${s.tier > 0 ? s.rank_color + 'aa' : 'var(--border)'}">
+        <div class="ench-card-head">
+          <img src="/static/assets/icons/equipment/${s.slot_key}.webp?v=9" alt="${s.label}">
+          <div style="min-width:0;flex:1">
+            <b style="display:block;font-size:.75rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${s.label}</b>
+            <small style="display:block;font-size:.66rem;font-weight:700;color:${s.rank_color}">${s.rank_name}</small>
+          </div>
+        </div>
+        <div class="ench-card-stats">${stTxt}</div>
+        ${isMax
+          ? `<span class="b-lvl max" style="text-align:center;width:100%">Макс. ранг</span>`
+          : `<button type="button" class="btn btn-sm" style="margin:0;width:100%" onclick="openEnchantModal('${s.slot_key}')">${s.tier > 0 ? 'Улучшить' : 'Выбрать'}</button>`}
+      </div>`;
+  }).join('');
+
+  return `
+    <div class="tower-res-bar">
+      <div class="tower-res-pill">
+        ${gIcon('resources/mana_crystals.webp', 'md')}
+        <div style="min-width:0"><b>${fmt(gems)}</b><small>Кристаллы</small></div>
+      </div>
+      <div class="tower-res-pill">
+        ${gIcon('battle/power_lightning.webp', 'md')}
+        <div style="min-width:0"><b>+${fmt(ed.power_bonus || 0)}</b><small>Сила от чар</small></div>
+      </div>
+    </div>
+
+    <div class="panel" style="padding:8px 10px;margin-bottom:8px">
+      <div class="b-head" style="margin-bottom:3px">
+        <b style="font-size:.79rem">Суммарный бонус чар</b>
+        <span class="muted" style="font-size:.66rem">Сохраняется при смене вещи</span>
+      </div>
+      <div style="font-size:.73rem;display:flex;flex-wrap:wrap;gap:5px 10px">
+        <span class="inline-token">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(tot.hp)} HP</b></span>
+        <span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(tot.atk)} АТК</b></span>
+        <span class="inline-token">${gIcon('battle/defense.webp', 'sm')} <b>+${fmt(tot.armor)} Бр.</b></span>
+      </div>
+    </div>
+
+    <div class="ench-grid">${cardsHtml}</div>`;
+}
+function openEnchantModal(slotKey) {
+  if (!enchantsData) return;
+  const slot = (enchantsData.slots || []).find(s => s.slot_key === slotKey);
+  if (!slot) return closeEnchantModal();
+  openEnchantSlot = slotKey;
+  const ranks = enchantsData.ranks || [];
+  const curTier = Number(slot.tier || 0);
+  const curTotalCost = Number(slot.current_total_cost || 0);
+  const curPow = Number(slot.power || 0);
+  const gems = Number(state.gems || 0);
+  const critPct = Number(enchantsData.crit_chance_pct || 12);
+
+  const rowsHtml = ranks.map(r => {
+    const isPassed = r.tier < curTier;
+    const isCurrent = r.tier === curTier;
+    const cost = Math.max(0, Number(r.total_cost) - curTotalCost);
+    const deltaPow = Math.max(0, Number(r.power || 0) - curPow);
+    const canBuy = !isPassed && !isCurrent && gems >= cost && !enchantBusy;
+    const rowCls = `ench-rank-row tier-${r.tier}${isCurrent ? ' current' : ''}${isPassed ? ' passed' : ''}`;
+    let rightHtml = '';
+    if (isCurrent) {
+      rightHtml = `<span class="b-lvl" style="border-color:${r.color};color:${r.color}">Текущий</span>`;
+    } else if (isPassed) {
+      rightHtml = `<span class="b-lvl max">Пройдено</span>`;
+    } else {
+      const strikeHtml = curTier > 0 ? `<span class="ench-strike">${fmt(r.total_cost)}</span>` : '';
+      rightHtml = `
+        <button type="button" class="btn btn-gold btn-sm" style="margin:0;white-space:nowrap;flex-shrink:0" ${canBuy ? '' : 'disabled'} onclick="upgradeSlotEnchant('${slot.slot_key}', ${r.tier})">
+          <span class="inline-token">${strikeHtml}${fmt(cost)} ${gIcon('resources/mana_crystals.webp', 'sm')}</span>
+        </button>`;
+    }
+    return `
+      <div class="${rowCls}" style="border-color:${r.color}88">
+        <div style="min-width:0;flex:1">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+            <b style="font-size:.76rem;color:${r.color}">${r.tier}. ${r.name}</b>
+            ${(!isPassed && !isCurrent && deltaPow > 0) ? `<span style="font-size:.62rem;color:#4ade80;font-weight:700">+${fmt(deltaPow)} Силы</span>` : ''}
+          </div>
+          <div style="font-size:.64rem;color:#cbd5e1">+${fmt(r.hp)} HP · +${fmt(r.atk)} АТК · +${fmt(r.armor)} Бр.</div>
+        </div>
+        ${rightHtml}
+      </div>`;
+  }).join('');
+
+  const curBonusTxt = curTier > 0
+    ? `+${fmt(slot.stats.hp)} HP · +${fmt(slot.stats.atk)} АТК · +${fmt(slot.stats.armor)} Бр.`
+    : 'Слот ещё не зачарован';
+
+  $('enchantModalBox').innerHTML = rich(`
+    <div style="display:flex;align-items:center;gap:9px;margin-bottom:6px;text-align:left">
+      <div class="equip-slot" style="width:44px;height:44px;border-color:${slot.rank_color};cursor:default;flex-shrink:0">
+        <img class="equip-slot-img" src="/static/assets/icons/equipment/${slot.slot_key}.webp?v=9" alt="${slot.label}">
+      </div>
+      <div style="flex:1;min-width:0">
+        <b style="font-size:.88rem">${slot.label}</b>
+        <div style="font-size:.71rem;color:${slot.rank_color};font-weight:700">${slot.rank_name}</div>
+        <div class="muted" style="font-size:.65rem">${curBonusTxt}</div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeEnchantModal()">✕</button>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:.71rem;background:#0a0e17;border:1px solid var(--border);border-radius:8px;padding:5px 8px">
+      <span class="inline-token">Баланс: <b>${fmt(gems)}</b> ${gIcon('resources/mana_crystals.webp', 'sm')}</span>
+      <span style="color:#fde047;font-size:.65rem">Шанс бонуса +1 ранг: ${critPct}%</span>
+    </div>
+
+    <div class="ench-rank-list">${rowsHtml}</div>
+    <div class="muted" style="font-size:.63rem;margin-top:4px">Цена накопительная: ранее потраченное вычитается. Зачарование сохраняется при смене вещи.</div>
+  `);
+  $('enchantModal').hidden = false;
+}
+async function upgradeSlotEnchant(slotKey, targetTier) {
+  if (!authToken || enchantBusy) return;
+  enchantBusy = true;
+  if (!$('enchantModal').hidden && openEnchantSlot === slotKey) openEnchantModal(slotKey);
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/enchants/upgrade', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ slot_key: slotKey, target_tier: targetTier })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось зачаровать слот', 'ench_err');
+    enchantsData = data.state;
+    if (typeof data.gems === 'number') state.gems = data.gems;
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    const rankObj = (enchantsData.ranks || []).find(r => r.tier === data.upgraded_to);
+    const rName = rankObj ? rankObj.name : `Ранг ${data.upgraded_to}`;
+    if (data.is_crit) {
+      toast(`✨ Крит! Получен бонусный ранг → ${rName} (+${fmt(data.delta_power || 0)} Силы)`, 'ench_crit', 1);
+      const tEl = document.querySelector('#toasts .toast:last-child');
+      if (tEl) tEl.classList.add('ench-crit-toast');
+    } else {
+      toast(`Зачарование: ${rName} (+${fmt(data.delta_power || 0)} Силы)`, 'ench_ok', 1);
+    }
+  } catch (e) { toast('Ошибка связи с сервером', 'ench_net'); }
+  finally {
+    enchantBusy = false;
+    render();
+    if (!$('enchantModal').hidden && openEnchantSlot) openEnchantModal(openEnchantSlot);
+  }
+}
+
+// ===== РУНЫ (Кузница -> Руны) =====
 async function fetchRunes(forceRender = false) {
   if (!authToken) return;
   try {
@@ -5563,6 +5821,8 @@ async function submitAuth(e) {
     else fetchTower();
     if (data.runes) runesData = data.runes;
     else fetchRunes();
+    if (data.enchants) enchantsData = data.enchants;
+    else fetchEnchants();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
     $('authModal').hidden = true;
     authUi.busy = false;
@@ -5596,6 +5856,8 @@ function logout(silent) {
   towerData = null;
   towerBoard = null;
   runesData = null;
+  enchantsData = null;
+  openEnchantSlot = null;
   state = defaultState();
   openAuthModal('login');
   if (!silent) toast('Вы вышли из аккаунта', 'logout');
@@ -5637,6 +5899,8 @@ async function bootGame() {
     else fetchTower();
     if (data.runes) runesData = data.runes;
     else fetchRunes();
+    if (data.enchants) enchantsData = data.enchants;
+    else fetchEnchants();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
     restoreRouteState();
@@ -5644,7 +5908,8 @@ async function bootGame() {
     routeInitialized = true;
     if (ui.tab === 'patrol' && authToken) fetchPatrol(true);
     if (ui.tab === 'tower' && authToken) fetchTower(true);
-    if (ui.tab === 'hero' && authToken) { fetchEquipment(); fetchRunes(true); }
+    if (ui.tab === 'hero' && authToken) { fetchEquipment(); fetchRunes(); fetchEnchants(); }
+    if (ui.tab === 'city' && ui.citySub === 'forge' && authToken) { fetchEquipment(); fetchRunes(ui.forgeTab === 'runes'); fetchEnchants(ui.forgeTab === 'enchant'); }
     render();
   } catch (e) {
     isOfflineMode = true;

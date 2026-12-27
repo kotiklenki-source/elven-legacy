@@ -524,9 +524,9 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rune-sort-row { display: inline-flex; gap: 4px; flex-wrap: nowrap; }
 .rune-sort-btn { background: #0c111b; border: 1px solid var(--border); border-radius: 7px; padding: 3px 7px; font-size: .64rem; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .rune-sort-btn.active { border-color: #10b981; color: #6ee7b7; background: rgba(16,185,129,.14); }
-.rune-filter-bar { display: flex; gap: 5px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.rune-filter-bar { display: flex; gap: 3px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
 .rune-filter-bar::-webkit-scrollbar { display: none; }
-.rune-filter-chip { flex: 0 0 auto; background: #0c111b; border: 1px solid var(--border); border-radius: 999px; padding: 4px 9px; font-size: .68rem; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
+.rune-filter-chip { flex: 0 0 auto; background: #0c111b; border: 1px solid var(--border); border-radius: 999px; padding: 3px 6px; font-size: .63rem; font-weight: 700; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .rune-filter-chip.active { border-color: #facc15; color: #fef08a; background: rgba(250,204,21,.14); }
 .btn-merge { background: linear-gradient(135deg, #7c3aed, #a855f7); color: #fff; border: 1px solid #c084fc; }
 .btn-merge:disabled { opacity: .45; cursor: not-allowed; }
@@ -543,3 +543,19 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rune-merge-row { display: flex; align-items: center; gap: 8px; background: #0a0e17; border: 1.5px solid var(--border); border-radius: 10px; padding: 7px 8px; text-align: left; min-width: 0; }
 .rune-merge-row b { display: block; font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rune-merge-row small { display: block; font-size: .65rem; color: #cbd5e1; }
+/* ===== Зачарование 14 слотов (Кузница) ===== */
+.equip-ench-badge { position: absolute; bottom: 2px; left: 2px; font-size: .5rem; font-weight: 800; line-height: 1.15; padding: 1px 3px; border-radius: 4px; background: rgba(9,11,16,.92); border: 1px solid currentColor; pointer-events: none; max-width: 90%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ench-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.ench-card { background: #0a0e17; border: 1.5px solid var(--border); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 5px; text-align: left; min-width: 0; }
+.ench-card-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ench-card-head img { width: 30px; height: 30px; object-fit: contain; flex-shrink: 0; border-radius: 6px; background: rgba(15,23,42,.8); padding: 2px; }
+.ench-card-stats { font-size: .62rem; color: #cbd5e1; line-height: 1.25; }
+.ench-rank-list { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; margin: 8px 0 2px; padding-right: 1px; }
+.ench-rank-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; background: #0a0e17; border: 1.5px solid var(--border); border-radius: 10px; padding: 7px 8px; text-align: left; min-width: 0; }
+.ench-rank-row.current { background: linear-gradient(135deg, rgba(16,185,129,.12), #0a0e17 75%); }
+.ench-rank-row.passed { opacity: .62; }
+.ench-rank-row.tier-9, .ench-card.tier-9 { border-color: #fef08a !important; box-shadow: 0 0 13px rgba(254,240,138,.32), inset 0 0 10px rgba(250,204,21,.12); }
+.ench-strike { text-decoration: line-through; opacity: .65; font-size: .62rem; margin-right: 3px; }
+.ench-crit-toast { border-color: #facc15 !important; background: linear-gradient(135deg, #422006, #1c1917) !important; color: #fef08a !important; box-shadow: 0 4px 18px rgba(250,204,21,.45) !important; }
+.forge-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-bottom: 10px; }
+.forge-tabs .sub-tab { padding: 7px 4px; font-size: .72rem; white-space: nowrap; }
