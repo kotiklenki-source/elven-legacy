@@ -56,6 +56,7 @@ let runeBusy = false;
 let enchantsData = null;
 let enchantBusy = false;
 let openEnchantSlot = null;
+let lordShowcase = null;
 let runeModalSocket = 1;
 let openRuneModalId = null;
 let runeMergeMaxRarity = 'ancient';
@@ -1319,6 +1320,19 @@ function setForgeTab(ft) {
   openEnchantSlot = null;
   ui.forgeTab = ['polish', 'enhance', 'enchant', 'runes'].includes(ft) ? ft : 'polish';
   render();
+  if (authToken) {
+    if (ui.forgeTab === 'runes') fetchRunes(true);
+    else if (ui.forgeTab === 'enchant') fetchEnchants(true);
+    else fetchEquipment();
+  }
+}
+function goForgeTab(ft) {
+  openEnchantSlot = null;
+  ui.tab = 'city';
+  ui.citySub = 'forge';
+  ui.forgeTab = ['polish', 'enhance', 'enchant', 'runes'].includes(ft) ? ft : 'polish';
+  render();
+  window.scrollTo(0, 0);
   if (authToken) {
     if (ui.forgeTab === 'runes') fetchRunes(true);
     else if (ui.forgeTab === 'enchant') fetchEnchants(true);
@@ -2734,6 +2748,7 @@ async function buyEquipTier(slotKey, reqLevel) {
     if (!res.ok) return toast(data.detail || 'Ошибка покупки', 'eq_buy_err');
     state.gold = data.gold; state.ore = data.ore; state.ingots = data.ingots;
     lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
+    if (data.showcase) lordShowcase = data.showcase;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     render();
     toast(`Куплен ${data.item.name}! Заточка +${data.item.enhance_level} сохранена.`, 'eq_buy_' + slotKey);
@@ -3134,7 +3149,7 @@ function renderInventory() {
 function renderHero() {
   const curSub = ['equip', 'custom', 'profile'].includes(ui.heroSub) ? ui.heroSub : 'equip';
   const subBar = `
-    <div class="sub-tabs">
+    <div class="hero-tabs">
       <button class="sub-tab ${curSub === 'equip' ? 'active' : ''}" onclick="setHeroSub('equip')">${gIcon('equipment/chest.webp', 'sm')} Снаряжение</button>
       <button class="sub-tab ${curSub === 'custom' ? 'active' : ''}" onclick="setHeroSub('custom')">${gIcon('battle/lord_vip.webp', 'sm')} Вид</button>
       <button class="sub-tab ${curSub === 'profile' ? 'active' : ''}" onclick="setHeroSub('profile')">${gIcon('resources/lord_crown.webp', 'sm')} Профиль</button>
@@ -3254,6 +3269,7 @@ async function fetchEquipment() {
     if (res.ok) {
       const data = await res.json();
       lordEquip = { items: data.items || [], totals: data.totals || { hp: 0, atk: 0, armor: 0, crit_pct: 0 }, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
+      if (data.showcase) lordShowcase = data.showcase;
       render();
       if (!$('equipModal').hidden && ui.equipSlot) renderEquipModal();
     }
@@ -3286,18 +3302,114 @@ function renderEquipment() {
   };
   const rn = lordRuneTotals();
   const en = lordEnchantTotals();
-  const rnHas = (rn.hp || 0) > 0 || (rn.atk || 0) > 0 || (rn.armor || 0) > 0 || (rn.crit_pct || 0) > 0;
-  const enHas = (en.hp || 0) > 0 || (en.atk || 0) > 0 || (en.armor || 0) > 0;
-  const combHp = (eq.hp || 0) + (rn.hp || 0) + (en.hp || 0);
-  const combAtk = (eq.atk || 0) + (rn.atk || 0) + (en.atk || 0);
-  const combArm = (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0);
-  const combCrit = Number(eq.crit_pct || 0) + Number(rn.crit_pct || 0);
+  const sc = lordShowcase;
+  const p = state.player || { level: 1, xp: 0 };
+  const xpNeed = accountXpNeed(p.level);
+  const xpPct = Math.min(100, Math.round(((p.xp || 0) / Math.max(1, xpNeed)) * 100));
+  const lordF = buildLord();
+  const powerTotal = sc ? Number(sc.power_total || 0) : lordPower();
+  const src = (sc && sc.power_sources) || {
+    base_and_equip: powerTotal,
+    sets: 0,
+    enchants: Math.round((en.hp || 0) * 0.25 + (en.atk || 0) * 3 + (en.armor || 0) * 2),
+    runes: Number((runesData && runesData.runes_power_bonus) || 0)
+  };
+  const cs = (sc && sc.combat_stats) || {
+    hp: lordF.maxHp,
+    atk: lordF.atk,
+    armor: lordF.armor,
+    crit_chance: Number((lordF.crit * 100).toFixed(1)),
+    execute: Number(rn.execute_pct || 0),
+    double_strike: Number(rn.double_strike_pct || 0),
+    evasion: Number(rn.evasion_pct || 0),
+    regen: Number((3 + Math.min(12, Number(rn.regen_pct || 0))).toFixed(1)),
+    regen_rune: Number(rn.regen_pct || 0)
+  };
+  const esum = (sc && sc.enchant_summary) || {
+    enchanted_count: Object.values(emap).filter(x => x.tier > 0).length,
+    total_slots: 14
+  };
+  const rsum = (sc && sc.runes_summary) || {
+    used: ((runesData && runesData.sockets) || []).filter(s => s.rune).length,
+    unlocked: ((runesData && runesData.sockets) || []).filter(s => s.unlocked).length,
+    total: 10
+  };
+  const rat = (sc && sc.ratings) || {
+    tower_floor: Number((towerData && towerData.tower_max_floor) || 0),
+    arena_rating: Number((state.arena && state.arena.rating) || 1000)
+  };
+  const ttl = lordTitleObj();
   const sets = ((lordEquip && lordEquip.sets) || []).filter(s => s.equipped_count > 0);
+  const activeSetItems = (sc && sc.active_sets) || sets
+    .map(s => ({ name: s.name, color: s.color, equipped_count: s.equipped_count, bonuses: s.thresholds.filter(t => t.active).map(t => `${t.count}/14: ${t.label}`) }))
+    .filter(s => s.bonuses.length > 0);
+  const hasSpecRunes = (cs.execute > 0 || cs.double_strike > 0 || cs.evasion > 0 || (cs.regen_rune || 0) > 0);
+
+  const showcaseHtml = `
+    <div class="showcase-card">
+      <div class="showcase-head">
+        <div class="showcase-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:5px">
+            <b style="font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${lordDisplayName()}</b>
+            <span class="b-lvl" style="padding:0 5px;font-size:.6rem">Ур. ${p.level}</span>
+          </div>
+          <div class="muted" style="font-size:.64rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${ttl.name}</div>
+          <div class="showcase-xp-bar"><i style="width:${xpPct}%"></i></div>
+          <div class="showcase-ratings">
+            <span class="inline-token">${gIcon('locations/tower.webp', 'sm')} Башня: <b>Эт. ${rat.tower_floor}</b></span>
+            <span class="inline-token">${gIcon('resources/arena_medal.webp', 'sm')} Арена: <b>${fmt(rat.arena_rating)}</b></span>
+          </div>
+        </div>
+        <div class="showcase-power-badge">
+          <small>Сила Лорда</small>
+          <b class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} ${fmt(powerTotal)}</b>
+        </div>
+      </div>
+
+      <div class="showcase-sources">
+        <div class="showcase-src"><small>Шмот и база</small><b>${fmt(src.base_and_equip)}</b></div>
+        <div class="showcase-src"><small>Сеты</small><b>+${fmt(src.sets)}</b></div>
+        <button type="button" class="showcase-src link" onclick="goForgeTab('enchant')">
+          <small>Чары (${esum.enchanted_count}/${esum.total_slots}) ›</small>
+          <b>+${fmt(src.enchants)}</b>
+        </button>
+        <button type="button" class="showcase-src link" onclick="goForgeTab('runes')">
+          <small>Руны (${rsum.used}/${rsum.total}) ›</small>
+          <b>+${fmt(src.runes)}</b>
+        </button>
+      </div>
+
+      <div class="showcase-stats">
+        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/hp.webp', 'sm')} HP</span><b>${fmt(cs.hp)}</b></div>
+        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} Атака</span><b>${fmt(cs.atk)}</b></div>
+        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/defense.webp', 'sm')} Броня</span><b>${fmt(cs.armor)}</b></div>
+        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} Крит</span><b>${Number(cs.crit_chance).toFixed(1)}%</b></div>
+      </div>
+
+      <details class="showcase-more" ${hasSpecRunes ? 'open' : ''}>
+        <summary>
+          <span>Подробнее · спец. статы и сеты</span>
+          <span style="font-size:.64rem;color:#6ee7b7">${activeSetItems.length ? `${activeSetItems.length} сет.` : 'развернуть'} ▾</span>
+        </summary>
+        <div class="showcase-spec-grid">
+          <div class="showcase-spec-pill"><span class="muted">Казнь (&lt;35% HP)</span><b style="color:${cs.execute > 0 ? '#fb7185' : '#64748b'}">${cs.execute}%</b></div>
+          <div class="showcase-spec-pill"><span class="muted">Двойной удар</span><b style="color:${cs.double_strike > 0 ? '#fde047' : '#64748b'}">${cs.double_strike}%</b></div>
+          <div class="showcase-spec-pill"><span class="muted">Уклонение</span><b style="color:${cs.evasion > 0 ? '#38bdf8' : '#64748b'}">${cs.evasion}%</b></div>
+          <div class="showcase-spec-pill"><span class="muted">Регенерация</span><b style="color:#4ade80">${cs.regen}%/ход</b></div>
+        </div>
+        ${activeSetItems.length ? `
+          <div style="margin-top:6px;display:flex;flex-direction:column;gap:3px">
+            ${activeSetItems.map(s => `<div style="font-size:.64rem"><b style="color:${s.color}">${s.name} (${s.equipped_count}/14):</b> <span class="muted">${s.bonuses.join(' · ')}</span></div>`).join('')}
+          </div>` : ''}
+      </details>
+    </div>`;
+
   const setsHtml = sets.length ? `
-    <details class="panel equip-sets-box" open style="margin-top:8px">
-      <summary style="cursor:pointer;font-weight:700;font-size:.82rem;display:flex;justify-content:space-between;align-items:center">
-        <span>Бонусы сетов (${sets.reduce((n, s) => n + s.thresholds.filter(t => t.active).length, 0)} активн.)</span>
-        <span class="muted">нажми чтобы свернуть</span>
+    <details class="panel equip-sets-box" style="margin-top:8px">
+      <summary style="cursor:pointer;font-weight:700;font-size:.8rem;display:flex;justify-content:space-between;align-items:center">
+        <span>Все сеты экипировки (${sets.reduce((n, s) => n + s.thresholds.filter(t => t.active).length, 0)} активн.)</span>
+        <span class="muted">развернуть ▾</span>
       </summary>
       <div style="margin-top:7px;display:flex;flex-direction:column;gap:6px">
         ${sets.map(s => `
@@ -3311,29 +3423,18 @@ function renderEquipment() {
       </div>
     </details>` : '';
   return `
-    <div class="local-res-bar">
-      ${pill('🪙', state.gold, 'Золото')}
-      ${pill('⛏️', state.ore, 'Железная руда для заточки')}
-      ${pill('🟨', state.ingots, 'Золотые слитки для шлифовки', 'ingot-pill')}
-    </div>
+    ${showcaseHtml}
     <div class="equip-doll">
       <div class="equip-col">${left.map(slotHtml).join('')}</div>
       <div class="equip-center">
         <div class="equip-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
-        <div>
-          <b style="font-size:.86rem">${lordDisplayName()}</b>
-          <div class="muted"><span class="inline-token">${gIcon('battle/power_lightning.webp', 'sm')} Сила Лорда: <b style="color:#4ade80">${fmt(lordPower())}</b></span></div>
+        <div style="font-size:.73rem;font-weight:700;color:#cbd5e1">14 слотов экипировки</div>
+        <div class="muted" style="font-size:.63rem;line-height:1.3">Нажми на слот для просмотра, заточки (+15) или шлифовки.</div>
+        <div style="display:flex;flex-direction:column;gap:5px;width:100%;margin-top:2px">
+          <button type="button" class="btn btn-sm" style="margin:0;width:100%" onclick="goForgeTab('enchant')">Кузница · Чары</button>
+          <button type="button" class="btn btn-gold btn-sm" style="margin:0;width:100%" onclick="goForgeTab('runes')">Кузница · Руны</button>
+          <button type="button" class="btn btn-ghost btn-sm" style="margin:0;width:100%" onclick="openTab('city','shop')">Лавка снаряжения</button>
         </div>
-        <div style="font-size:.67rem;color:var(--muted);font-weight:700">Бонус от экипировки, сетов, рун и чар:</div>
-        <div class="equip-totals">
-          <div class="equip-tot-pill">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(combHp)}</b></div>
-          <div class="equip-tot-pill">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(combAtk)}</b></div>
-          <div class="equip-tot-pill">${gIcon('battle/defense.webp', 'sm')} <b>+${fmt(combArm)}</b></div>
-          <div class="equip-tot-pill">${gIcon('battle/target_crit.webp', 'sm')} <b>+${combCrit.toFixed(1)}%</b></div>
-        </div>
-        ${rnHas ? `<div style="font-size:.62rem;color:#2dd4bf;line-height:1.25">руны: ${[rn.hp ? `+${fmt(rn.hp)} HP` : '', rn.atk ? `+${fmt(rn.atk)} АТК` : '', rn.armor ? `+${rn.armor} Бр.` : '', rn.crit_pct ? `+${Number(rn.crit_pct).toFixed(1)}% Кр.` : ''].filter(Boolean).join(' · ')}</div>` : ''}
-        ${enHas ? `<div style="font-size:.62rem;color:#facc15;line-height:1.25">чары: ${[`+${fmt(en.hp)} HP`, `+${fmt(en.atk)} АТК`, `+${fmt(en.armor)} Бр.`].join(' · ')}</div>` : ''}
-        <div class="muted" style="font-size:.64rem;line-height:1.3">Руны и Зачарование слотов — в «Город → Кузница».</div>
       </div>
       <div class="equip-col">${right.map(slotHtml).join('')}</div>
     </div>
@@ -3447,6 +3548,7 @@ async function enhanceEquip(slotKey) {
     state.gold = data.gold;
     state.ore = data.ore;
     lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
+    if (data.showcase) lordShowcase = data.showcase;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     toast(data.promoted ? `Ранг повышен: ${data.item.name} → ${data.item.rarity_name}!` : `${data.item.name} заточен до +${data.item.enhance_level}`, 'eq_enh_' + slotKey, 1);
   } catch (e) {
@@ -5102,6 +5204,7 @@ async function upgradeSlotEnchant(slotKey, targetTier) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Не удалось зачаровать слот', 'ench_err');
     enchantsData = data.state;
+    if (data.showcase) lordShowcase = data.showcase;
     if (typeof data.ingots === 'number') state.ingots = data.ingots;
     if (typeof data._rev === 'number') state._rev = data._rev;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
@@ -5475,6 +5578,7 @@ async function equipRune(runeId, socketIndex) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Не удалось надеть руну', 'rn_eq_err');
     runesData = data.state;
+    if (data.showcase) lordShowcase = data.showcase;
     closeRuneModal();
     toast(`Руна установлена в гнездо #${socketIndex}!`, 'rn_eq_ok', 1);
   } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
@@ -5492,6 +5596,7 @@ async function unequipRune(socketIndex) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Не удалось снять руну', 'rn_un_err');
     runesData = data.state;
+    if (data.showcase) lordShowcase = data.showcase;
     closeRuneModal();
     toast(`Руна снята из гнезда #${socketIndex}`, 'rn_un_ok', 1);
   } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
@@ -5512,6 +5617,7 @@ async function upgradeRune(runeId) {
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Не удалось улучшить руну', 'rn_up_err');
     runesData = data.state;
+    if (data.showcase) lordShowcase = data.showcase;
     if (towerData) towerData.rune_shards = runesData.rune_shards;
     if (typeof data.gold === 'number') state.gold = data.gold;
     if (typeof data._rev === 'number') state._rev = data._rev;
@@ -5950,6 +6056,7 @@ async function submitAuth(e) {
     else fetchRunes();
     if (data.enchants) enchantsData = data.enchants;
     else fetchEnchants();
+    if (data.showcase) lordShowcase = data.showcase;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
     $('authModal').hidden = true;
     authUi.busy = false;
@@ -5985,6 +6092,7 @@ function logout(silent) {
   runesData = null;
   enchantsData = null;
   openEnchantSlot = null;
+  lordShowcase = null;
   state = defaultState();
   openAuthModal('login');
   if (!silent) toast('Вы вышли из аккаунта', 'logout');
@@ -6028,6 +6136,7 @@ async function bootGame() {
     else fetchRunes();
     if (data.enchants) enchantsData = data.enchants;
     else fetchEnchants();
+    if (data.showcase) lordShowcase = data.showcase;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
     restoreRouteState();

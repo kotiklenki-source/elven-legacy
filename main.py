@@ -678,20 +678,21 @@ def get_user_equipment_payload(
     rows = conn.execute("SELECT * FROM lord_equipment WHERE user_id = ?", (user_id,)).fetchall()
     by_key = {r["slot_key"]: r for r in rows}
 
-    # First pass for totals & sets
+    # First pass for totals & sets (track items-only vs sets-only for honest power_breakdown)
     raw_items = [serialize_equip_item(by_key[s["key"]]) for s in EQUIP_SLOTS if s["key"] in by_key]
-    totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+    items_only_totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
     for it in raw_items:
         mt, mv = it["main_stat_type"], it["main_stat_val"]
         if mt == "crit":
-            totals["crit_pct"] = round(totals["crit_pct"] + float(mv), 1)
+            items_only_totals["crit_pct"] = round(items_only_totals["crit_pct"] + float(mv), 1)
         else:
-            totals[mt] += int(mv)
+            items_only_totals[mt] += int(mv)
         bt, bv = it["bonus_stat_type"], it["bonus_stat_val"]
         if bt == "crit":
-            totals["crit_pct"] = round(totals["crit_pct"] + float(bv), 1)
-        elif bt in totals:
-            totals[bt] += int(bv)
+            items_only_totals["crit_pct"] = round(items_only_totals["crit_pct"] + float(bv), 1)
+        elif bt in items_only_totals:
+            items_only_totals[bt] += int(bv)
+    totals = dict(items_only_totals)
     set_counts = {s["key"]: 0 for s in EQUIP_SETS}
     for it in raw_items:
         sk = it.get("set_key") or "scout"
@@ -719,9 +720,10 @@ def get_user_equipment_payload(
             "thresholds": th_list,
         })
 
-    # Compute full unified Lord stats (with runes & talents) to produce exact power_delta for any pending polish
+    # Compute full unified Lord stats (with runes, enchants & talents) + honest power_breakdown
     base_lord_stats = None
     lord_power_val = 0
+    showcase = None
     if save_obj is None:
         urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user_id,)).fetchone()
         if urow:
@@ -731,6 +733,7 @@ def get_user_equipment_payload(
         base_lord_stats = compute_lord_stats(conn, user_id, save_obj, fallback_lord_lvl, equip_totals_override=totals)
         lord_power_val = calc_lord_power_from_stats(base_lord_stats)
         items = [serialize_equip_item(by_key[s["key"]], base_lord_stats) for s in EQUIP_SLOTS if s["key"] in by_key]
+        showcase = build_lord_showcase(conn, user_id, save_obj, fallback_lord_lvl, items_only_totals, totals, sets_payload)
     else:
         items = raw_items
 
@@ -744,6 +747,7 @@ def get_user_equipment_payload(
         "sets": sets_payload,
         "shop_tiers": shop_tiers,
         "lord_power": lord_power_val,
+        "showcase": showcase,
     }
 
 
@@ -1632,6 +1636,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "tower": tower_payload,
         "runes": runes_payload,
         "enchants": enchants_payload,
+        "showcase": equip_payload.get("showcase"),
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
@@ -3686,6 +3691,139 @@ def get_user_runes_totals(conn: sqlite3.Connection, user_id: int) -> dict[str, f
     return totals
 
 
+def build_lord_showcase(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: dict[str, Any],
+    fallback_lord_lvl: int = 1,
+    items_only_totals: Optional[dict[str, Any]] = None,
+    equip_all_totals: Optional[dict[str, Any]] = None,
+    sets_payload: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Единая честная разбивка Силы Лорда и боевых статов для Витрины Лорда (#hero)."""
+    p = save_obj.get("player") or {}
+    lord_lvl = max(1, int(p.get("level") or fallback_lord_lvl or 1))
+    zero_rn = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0, "execute_pct": 0.0, "double_strike_pct": 0.0, "evasion_pct": 0.0, "regen_pct": 0.0}
+    zero_en = {"hp": 0, "atk": 0, "armor": 0}
+
+    if items_only_totals is None or equip_all_totals is None:
+        # Compute directly from lord_equipment rows without recursion
+        ensure_user_equipment(conn, user_id)
+        rows = conn.execute("SELECT * FROM lord_equipment WHERE user_id = ?", (user_id,)).fetchall()
+        by_key = {r["slot_key"]: r for r in rows}
+        raw_items = [serialize_equip_item(by_key[s["key"]]) for s in EQUIP_SLOTS if s["key"] in by_key]
+        items_only_totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+        for it in raw_items:
+            mt, mv = it["main_stat_type"], it["main_stat_val"]
+            if mt == "crit":
+                items_only_totals["crit_pct"] = round(items_only_totals["crit_pct"] + float(mv), 1)
+            else:
+                items_only_totals[mt] += int(mv)
+            bt, bv = it["bonus_stat_type"], it["bonus_stat_val"]
+            if bt == "crit":
+                items_only_totals["crit_pct"] = round(items_only_totals["crit_pct"] + float(bv), 1)
+            elif bt in items_only_totals:
+                items_only_totals[bt] += int(bv)
+        equip_all_totals = dict(items_only_totals)
+        set_counts = {s["key"]: 0 for s in EQUIP_SETS}
+        for it in raw_items:
+            sk = it.get("set_key") or "scout"
+            if sk in set_counts:
+                set_counts[sk] += 1
+        sets_payload = []
+        for s in EQUIP_SETS:
+            cnt = set_counts[s["key"]]
+            th_list = []
+            for th in s["thresholds"]:
+                active = cnt >= th["count"]
+                if active:
+                    equip_all_totals["hp"] += th["hp"]
+                    equip_all_totals["atk"] += th["atk"]
+                    equip_all_totals["armor"] += th["armor"]
+                    equip_all_totals["crit_pct"] = round(equip_all_totals["crit_pct"] + th["crit_pct"], 1)
+                th_list.append({"count": th["count"], "label": th["label"], "active": active})
+            sets_payload.append({"key": s["key"], "name": s["name"], "color": s["color"], "equipped_count": cnt, "thresholds": th_list})
+
+    rn_totals = get_user_runes_totals(conn, user_id)
+    en_totals = get_user_enchants_totals(conn, user_id)
+
+    st_base_eq = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=zero_rn, enchant_totals_override=zero_en)
+    st_sets = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=zero_rn, enchant_totals_override=zero_en)
+    st_ench = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=zero_rn, enchant_totals_override=en_totals)
+    st_full = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals)
+
+    p_base_eq = calc_lord_power_from_stats(st_base_eq)
+    p_sets = calc_lord_power_from_stats(st_sets)
+    p_ench = calc_lord_power_from_stats(st_ench)
+    p_total = calc_lord_power_from_stats(st_full)
+
+    emap = get_user_enchants_map(conn, user_id)
+    active_tiers = [t for t in emap.values() if t > 0]
+    max_tier = max(active_tiers) if active_tiers else 0
+    min_tier = min(active_tiers) if active_tiers else 0
+    max_rank = ENCHANT_RANK_BY_TIER.get(max_tier)
+
+    used_runes = conn.execute(
+        "SELECT COUNT(*) FROM user_runes WHERE user_id = ? AND socket_index IS NOT NULL",
+        (user_id,),
+    ).fetchone()[0]
+    unlocked_sockets = sum(1 for req in RUNE_SOCKET_UNLOCK_LVLS if lord_lvl >= req)
+
+    trow = ensure_tower_state(conn, user_id)
+    tower_floor = int(trow["tower_max_floor"] or 0)
+    arena_rating = int((save_obj.get("arena") or {}).get("rating") or 1000)
+
+    active_sets = []
+    for s in (sets_payload or []):
+        act = [th for th in (s.get("thresholds") or []) if th.get("active")]
+        if act:
+            active_sets.append({
+                "name": s["name"],
+                "color": s["color"],
+                "equipped_count": s["equipped_count"],
+                "bonuses": [f"{th['count']}/14: {th['label']}" for th in act],
+            })
+
+    return {
+        "power_total": p_total,
+        "power_sources": {
+            "base_and_equip": p_base_eq,
+            "sets": max(0, p_sets - p_base_eq),
+            "enchants": max(0, p_ench - p_sets),
+            "runes": max(0, p_total - p_ench),
+        },
+        "combat_stats": {
+            "hp": int(round(st_full["hp"])),
+            "atk": int(round(st_full["atk"])),
+            "armor": int(round(st_full["armor"])),
+            "crit_chance": round(st_full["crit"] * 100.0, 1),
+            "execute": round(float(st_full.get("execute_pct") or 0.0), 1),
+            "double_strike": round(float(st_full.get("double_strike_pct") or 0.0), 1),
+            "evasion": round(float(st_full.get("evasion_pct") or 0.0), 1),
+            "regen": round(3.0 + min(12.0, float(st_full.get("regen_pct") or 0.0)), 1),
+            "regen_rune": round(float(st_full.get("regen_pct") or 0.0), 1),
+        },
+        "enchant_summary": {
+            "enchanted_count": len(active_tiers),
+            "total_slots": len(EQUIP_SLOTS),
+            "min_tier": min_tier,
+            "max_tier": max_tier,
+            "max_rank_name": max_rank["name"] if max_rank else "Нет",
+            "max_rank_color": max_rank["color"] if max_rank else "#64748b",
+        },
+        "runes_summary": {
+            "used": int(used_runes),
+            "unlocked": unlocked_sockets,
+            "total": len(RUNE_SOCKET_UNLOCK_LVLS),
+        },
+        "ratings": {
+            "tower_floor": tower_floor,
+            "arena_rating": arena_rating,
+        },
+        "active_sets": active_sets,
+    }
+
+
 def _update_user_lord_total_power(conn: sqlite3.Connection, user_id: int, save_obj: dict[str, Any], fallback_lord_lvl: int = 1) -> int:
     team = build_player_tower_team(conn, user_id, save_obj, fallback_lord_lvl)
     total_pow = sum(_fighter_power(x) for x in team)
@@ -3835,9 +3973,10 @@ async def api_runes_equip(payload: RuneEquipPayload, user: sqlite3.Row = Depends
         )
         total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
         new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        showcase = build_lord_showcase(conn, user["id"], save_obj, lord_lvl)
         conn.commit()
 
-    return {"ok": True, "total_power": total_pow, "state": new_state}
+    return {"ok": True, "total_power": total_pow, "state": new_state, "showcase": showcase}
 
 
 @app.post("/api/runes/unequip")
@@ -3858,9 +3997,10 @@ async def api_runes_unequip(payload: RuneUnequipPayload, user: sqlite3.Row = Dep
             raise HTTPException(status_code=400, detail="В этом гнезде нет руны")
         total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
         new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        showcase = build_lord_showcase(conn, user["id"], save_obj, lord_lvl)
         conn.commit()
 
-    return {"ok": True, "total_power": total_pow, "state": new_state}
+    return {"ok": True, "total_power": total_pow, "state": new_state, "showcase": showcase}
 
 
 @app.post("/api/runes/upgrade")
@@ -3907,6 +4047,7 @@ async def api_runes_upgrade(payload: RuneIdPayload, user: sqlite3.Row = Depends(
         updated_row = conn.execute("SELECT * FROM user_runes WHERE id = ?", (payload.rune_id,)).fetchone()
         updated_rune = serialize_rune(updated_row)
         new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        showcase = build_lord_showcase(conn, user["id"], save_obj, lord_lvl)
         conn.commit()
 
     return {
@@ -3916,6 +4057,7 @@ async def api_runes_upgrade(payload: RuneIdPayload, user: sqlite3.Row = Depends(
         "_rev": save_obj["_rev"],
         "total_power": total_pow,
         "state": new_state,
+        "showcase": showcase,
     }
 
 
@@ -4320,6 +4462,7 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
         total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
         delta_power = total_pow - pow_before
         new_state = get_user_enchants_payload(conn, user["id"], save_obj, lord_lvl)
+        showcase = build_lord_showcase(conn, user["id"], save_obj, lord_lvl)
         conn.commit()
 
     return {
@@ -4335,6 +4478,7 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
         "_rev": save_obj["_rev"],
         "total_power": total_pow,
         "state": new_state,
+        "showcase": showcase,
     }
 
 
