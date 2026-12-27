@@ -4763,7 +4763,7 @@ function setRuneSort(mode) {
   render();
 }
 function setRuneFilter(rar) {
-  runeRarityFilter = ['all', 'common', 'rare', 'epic', 'legendary'].includes(rar) ? rar : 'all';
+  runeRarityFilter = ['all', 'common', 'rare', 'epic', 'legendary', 'mythic', 'ancient'].includes(rar) ? rar : 'all';
   render();
 }
 function getFilteredSortedRunes(inv) {
@@ -4818,7 +4818,7 @@ function renderHeroRunes() {
     if (s.rune) {
       const r = s.rune;
       return `
-        <button type="button" class="rune-socket filled" style="border-color:${r.rarity_color}" onclick="openRuneModal(${r.id})">
+        <button type="button" class="rune-socket filled rune-rar-${r.rarity}" style="border-color:${r.rarity_color}" onclick="openRuneModal(${r.id})">
           <span class="rune-socket-num">#${s.socket_index}</span>
           <span class="rune-socket-lvl">Ур.${r.level}</span>
           ${runeStoneSvg(r.rune_type, r.rarity_color, false)}
@@ -4845,12 +4845,17 @@ function renderHeroRunes() {
     ['common', 'Обыч.'],
     ['rare', 'Редк.'],
     ['epic', 'Эпич.'],
-    ['legendary', 'Лег.']
-  ].map(([k, lbl]) => `<button type="button" class="rune-filter-chip ${runeRarityFilter === k ? 'active' : ''}" onclick="setRuneFilter('${k}')">${lbl}</button>`).join('');
+    ['legendary', 'Лег.'],
+    ['mythic', 'Миф.'],
+    ['ancient', 'Древ.']
+  ].map(([k, lbl]) => {
+    const activeCls = runeRarityFilter === k ? (k === 'mythic' ? 'active active-mythic' : (k === 'ancient' ? 'active active-ancient' : 'active')) : '';
+    return `<button type="button" class="rune-filter-chip ${activeCls}" onclick="setRuneFilter('${k}')">${lbl}</button>`;
+  }).join('');
 
   const invHtml = inv.length
     ? `<div class="rune-inv-grid">${inv.map(r => `
-        <button type="button" class="rune-inv-card" style="border-color:${r.rarity_color}88" onclick="openRuneModal(${r.id})">
+        <button type="button" class="rune-inv-card rune-rar-${r.rarity}" style="border-color:${r.rarity_color}88" onclick="openRuneModal(${r.id})">
           ${runeStoneSvg(r.rune_type, r.rarity_color, false)}
           <div style="min-width:0;flex:1">
             <b style="color:${r.rarity_color}">${escHtml(r.name)}</b>
@@ -4884,10 +4889,11 @@ function renderHeroRunes() {
         ${fmtRuneStatsRich(tot)}
       </div>
       <div class="rune-sockets-grid">${socketsHtml}</div>
-      <div class="b-head" style="margin-bottom:3px">
+      <div class="b-head" style="margin-bottom:2px">
         <b style="font-size:.8rem">Ковка рун</b>
         <span class="muted" style="font-size:.66rem">Обыч. 55% · Редк. 28% · Эпич. 13% · Лег. 4%</span>
       </div>
+      <div class="muted" style="font-size:.64rem;margin-bottom:4px">Миф. и Древ. — только слиянием</div>
       <div class="rune-craft-row">
         <button type="button" class="btn btn-patrol-start btn-sm" style="margin:0" ${can1 ? '' : 'disabled'} onclick="craftRunes(1)">
           <span class="inline-token">Создать руну (${cfg.craft_cost_1} ${gIcon('resources/rune_shards.webp', 'sm')})</span>
@@ -4950,8 +4956,14 @@ function openRuneModal(runeId, selectedSocketOverride) {
   const canUpg = canUpgradeRune(r);
   const canEquip = r.socket_index == null && targetSockObj && targetSockObj.unlocked && !runeBusy;
 
-  // Слияние 3 -> 1 (только для не надетых рун ниже Легендарной)
-  const nextRarLabel = { common: 'Редкая', rare: 'Эпическая', epic: 'Легендарная' }[r.rarity];
+  // Слияние 3 -> 1 (только для не надетых рун ниже Древней)
+  const nextRarLabel = {
+    common: 'Редкая',
+    rare: 'Эпическая',
+    epic: 'Легендарная',
+    legendary: 'Мифическая',
+    mythic: 'Древняя'
+  }[r.rarity];
   let mergeBtnHtml = '';
   if (r.socket_index == null && nextRarLabel) {
     const sameFree = (runesData.inventory || []).filter(x => x.rune_type === r.rune_type && x.rarity === r.rarity);
@@ -4970,7 +4982,7 @@ function openRuneModal(runeId, selectedSocketOverride) {
   }
 
   $('runeModalBox').innerHTML = rich(`
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;text-align:left">
+    <div class="rune-rar-${r.rarity}" style="display:flex;align-items:center;gap:10px;margin-bottom:8px;text-align:left;padding:6px 8px;border:1.5px solid ${r.rarity_color}66;border-radius:10px">
       ${runeStoneSvg(r.rune_type, r.rarity_color, true)}
       <div style="flex:1;min-width:0">
         <b style="font-size:.9rem;color:${r.rarity_color}">${escHtml(r.name)}</b>

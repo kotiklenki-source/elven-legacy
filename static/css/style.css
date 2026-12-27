@@ -264,7 +264,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rarity-rare      { background: #38bdf8; box-shadow: 0 0 6px rgba(56,189,248,.7); }
 .rarity-epic      { background: #c084fc; box-shadow: 0 0 7px rgba(192,132,252,.75); }
 .rarity-legendary { background: #facc15; box-shadow: 0 0 7px rgba(250,204,21,.8); }
-.rarity-mythic    { background: #fb7185; box-shadow: 0 0 8px rgba(251,113,133,.85); }
+.rarity-mythic    { background: #f43f5e; box-shadow: 0 0 8px rgba(244,63,94,.85); }
+.rarity-ancient   { background: #22d3ee; box-shadow: 0 0 9px rgba(34,211,238,.9); }
 .xp-wrap-link { cursor: pointer; border-radius: 6px; padding: 2px 4px; margin: -2px -4px; transition: background .15s; }
 .xp-wrap-link:hover, .xp-wrap-link:active { background: rgba(255,255,255,.06); }
 .hero-prof-bar { padding: 8px 10px; display: flex; align-items: center; gap: 9px; cursor: pointer; transition: border-color .15s, background .15s; }
@@ -529,3 +530,7 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rune-filter-chip.active { border-color: #facc15; color: #fef08a; background: rgba(250,204,21,.14); }
 .btn-merge { background: linear-gradient(135deg, #7c3aed, #a855f7); color: #fff; border: 1px solid #c084fc; }
 .btn-merge:disabled { opacity: .45; cursor: not-allowed; }
+.rune-rar-mythic { border-color: #f43f5e !important; box-shadow: 0 0 12px rgba(244,63,94,.38), inset 0 0 10px rgba(244,63,94,.12); background: linear-gradient(180deg, rgba(244,63,94,.12), #0a0e17 75%); }
+.rune-rar-ancient { border-color: #22d3ee !important; box-shadow: 0 0 14px rgba(34,211,238,.42), inset 0 0 12px rgba(16,185,129,.16); background: linear-gradient(180deg, rgba(16,185,129,.16), rgba(8,47,73,.35) 55%, #0a0e17 95%); }
+.rune-filter-chip.active-mythic { border-color: #f43f5e; color: #fda4af; background: rgba(244,63,94,.16); }
+.rune-filter-chip.active-ancient { border-color: #22d3ee; color: #a5f3fc; background: rgba(34,211,238,.16); }

@@ -3427,12 +3427,15 @@ RUNE_CRAFT_SHARDS_COST = 10
 RUNE_SOCKET_UNLOCK_LVLS = [10, 15, 20, 25, 30, 35]
 
 RUNE_RARITIES = {
-    "common":    {"key": "common",    "name": "Обычная",     "color": "#94a3b8", "mult": 1.00, "weight": 55, "rank": 1, "base_dismantle": 4},
-    "rare":      {"key": "rare",      "name": "Редкая",      "color": "#2dd4bf", "mult": 1.45, "weight": 28, "rank": 2, "base_dismantle": 6},
-    "epic":      {"key": "epic",      "name": "Эпическая",   "color": "#c084fc", "mult": 2.05, "weight": 13, "rank": 3, "base_dismantle": 9},
-    "legendary": {"key": "legendary", "name": "Легендарная", "color": "#facc15", "mult": 2.90, "weight": 4,  "rank": 4, "base_dismantle": 14},
+    "common":    {"key": "common",    "name": "Обычная",     "color": "#94a3b8", "mult": 1.00, "weight": 55, "rank": 1, "base_dismantle": 4,  "cost_mult": 1.00},
+    "rare":      {"key": "rare",      "name": "Редкая",      "color": "#2dd4bf", "mult": 1.45, "weight": 28, "rank": 2, "base_dismantle": 6,  "cost_mult": 1.00},
+    "epic":      {"key": "epic",      "name": "Эпическая",   "color": "#c084fc", "mult": 2.05, "weight": 13, "rank": 3, "base_dismantle": 9,  "cost_mult": 1.00},
+    "legendary": {"key": "legendary", "name": "Легендарная", "color": "#facc15", "mult": 2.90, "weight": 4,  "rank": 4, "base_dismantle": 14, "cost_mult": 1.00},
+    "mythic":    {"key": "mythic",    "name": "Мифическая",  "color": "#f43f5e", "mult": 4.05, "weight": 0,  "rank": 5, "base_dismantle": 24, "cost_mult": 1.35},
+    "ancient":   {"key": "ancient",   "name": "Древняя",     "color": "#22d3ee", "mult": 5.65, "weight": 0,  "rank": 6, "base_dismantle": 40, "cost_mult": 1.75},
 }
-RUNE_RARITY_ORDER = ["common", "rare", "epic", "legendary"]
+RUNE_CRAFT_RARITIES = ["common", "rare", "epic", "legendary"]
+RUNE_RARITY_ORDER = ["common", "rare", "epic", "legendary", "mythic", "ancient"]
 
 # 6 типов рун строго по статам боевого движка Лорда (hp, atk, armor, crit_pct)
 RUNE_TYPES = {
@@ -3467,16 +3470,20 @@ class RuneMergePayload(BaseModel):
     rune_ids: list[int]
 
 
-def rune_upgrade_cost(cur_lvl: int) -> dict[str, int]:
+def rune_upgrade_cost(cur_lvl: int, rarity: str = "common") -> dict[str, int]:
     lvl = max(1, int(cur_lvl))
     if lvl >= RUNE_MAX_LEVEL:
         return {"shards": 0, "gold": 0}
-    return {"shards": 6 + lvl * 4, "gold": 400 + lvl * 350}
+    cm = float(RUNE_RARITIES.get(rarity, RUNE_RARITIES["common"]).get("cost_mult", 1.0))
+    return {
+        "shards": int(round((6 + lvl * 4) * cm)),
+        "gold": int(round((400 + lvl * 350) * cm / 10.0) * 10),
+    }
 
 
 def rune_dismantle_shards(rarity: str, level: int) -> int:
     rar = RUNE_RARITIES.get(rarity, RUNE_RARITIES["common"])
-    invested = sum(rune_upgrade_cost(lv)["shards"] for lv in range(1, max(1, int(level))))
+    invested = sum(rune_upgrade_cost(lv, rarity)["shards"] for lv in range(1, max(1, int(level))))
     return int(rar["base_dismantle"] + round(invested * 0.45))
 
 
@@ -3518,7 +3525,7 @@ def serialize_rune(row: sqlite3.Row) -> dict[str, Any]:
         "stats": stats,
         "next_stats": next_stats,
         "power": stat_power,
-        "upgrade_cost": rune_upgrade_cost(lvl),
+        "upgrade_cost": rune_upgrade_cost(lvl, rarity),
         "dismantle_shards": rune_dismantle_shards(rarity, lvl),
     }
 
@@ -3601,8 +3608,8 @@ def get_user_runes_payload(
 
 
 def _roll_rune_rarity() -> str:
-    weights = [RUNE_RARITIES[k]["weight"] for k in RUNE_RARITY_ORDER]
-    return random.choices(RUNE_RARITY_ORDER, weights=weights, k=1)[0]
+    weights = [RUNE_RARITIES[k]["weight"] for k in RUNE_CRAFT_RARITIES]
+    return random.choices(RUNE_CRAFT_RARITIES, weights=weights, k=1)[0]
 
 
 @app.get("/api/runes/state")
@@ -3728,7 +3735,7 @@ async def api_runes_upgrade(payload: RuneIdPayload, user: sqlite3.Row = Depends(
         if cur_lvl >= RUNE_MAX_LEVEL:
             raise HTTPException(status_code=400, detail=f"Руна уже на максимальном уровне ({RUNE_MAX_LEVEL})")
 
-        cost = rune_upgrade_cost(cur_lvl)
+        cost = rune_upgrade_cost(cur_lvl, str(rune_row["rarity"]))
         cur_shards = int(trow["rune_shards"] or 0)
         cur_gold = int(save_obj.get("gold") or 0)
         if cur_shards < cost["shards"]:
@@ -3823,8 +3830,8 @@ async def api_runes_merge(payload: RuneMergePayload, user: sqlite3.Row = Depends
 
         rtype = next(iter(rtypes))
         cur_rar = next(iter(rars))
-        if cur_rar not in RUNE_RARITY_ORDER or cur_rar == "legendary":
-            raise HTTPException(status_code=400, detail="Легендарные руны уже имеют максимальную редкость")
+        if cur_rar not in RUNE_RARITY_ORDER or cur_rar == "ancient":
+            raise HTTPException(status_code=400, detail="Древние руны уже имеют максимальную редкость")
 
         next_rar = RUNE_RARITY_ORDER[RUNE_RARITY_ORDER.index(cur_rar) + 1]
 
@@ -3833,7 +3840,7 @@ async def api_runes_merge(payload: RuneMergePayload, user: sqlite3.Row = Depends
         for r in rows:
             lv = max(1, int(r["level"] or 1))
             if lv > 1:
-                invested_shards += sum(rune_upgrade_cost(k)["shards"] for k in range(1, lv))
+                invested_shards += sum(rune_upgrade_cost(k, cur_rar)["shards"] for k in range(1, lv))
         refund_shards = int(round(invested_shards * 0.5))
 
         conn.execute(
