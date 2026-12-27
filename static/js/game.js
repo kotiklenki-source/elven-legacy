@@ -17,6 +17,7 @@ function syncServerTime(ms) {
   if (typeof ms === 'number' && ms > 0) serverOffsetMs = ms - Date.now();
 }
 const $ = id => document.getElementById(id);
+const escHtml = s => String(s == null ? '' : s).replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 const fmt = n => Math.floor(n).toLocaleString('ru-RU');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const UNIT = id => UNITS.find(u => u.id === id);
@@ -45,6 +46,10 @@ let lordTalents = { max_level: 20, talent_cap: 1, next_limit_lvl: 10, ranks: {},
 let talentBusy = false;
 let adBusy = false;
 let arenaBusy = false;
+let towerData = null;
+let towerBoard = null;
+let towerBusy = false;
+let towerSubTab = 'climb';
 const ui = {
   tab: 'citadel',
   heroSub: 'equip',
@@ -1238,6 +1243,10 @@ function go(tab, sub) {
   window.scrollTo(0, 0);
   if (tab === 'campaign') scrollActiveCampaignChip();
   if (tab === 'patrol' && authToken) fetchPatrol(true);
+  if (tab === 'tower' && authToken) {
+    fetchTower(true);
+    if (towerSubTab === 'leaderboard') fetchTowerLeaderboard(true);
+  }
 }
 function setHeroSub(sub) {
   ui.cardId = null;
@@ -1276,7 +1285,7 @@ function saveRouteState() {
   }
 }
 function applyRouteParts(tab, sub, extra) {
-  const validTabs = ['citadel', 'campaign', 'patrol', 'mines', 'hunt', 'arena', 'rifts', 'hero', 'city', 'inventory', 'clans', 'training', 'army'];
+  const validTabs = ['citadel', 'campaign', 'patrol', 'mines', 'tower', 'hunt', 'arena', 'rifts', 'hero', 'city', 'inventory', 'clans', 'training', 'army'];
   if (!validTabs.includes(tab)) return false;
   if (tab === 'army') { tab = 'city'; sub = 'army'; }
   if (tab === 'training') { tab = 'city'; sub = 'training'; }
@@ -1736,7 +1745,7 @@ const ICON_PATHS = {
   star:     'battle/star_upgrade.webp'
 };
 function gIcon(rel, size, title) {
-  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=8" alt=""${title ? ` title="${title}"` : ''}>`;
+  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=9" alt=""${title ? ` title="${title}"` : ''}>`;
 }
 function ic(name) {
   const path = ICON_PATHS[name];
@@ -1779,7 +1788,7 @@ const pill = (icon, val, title, extraCls, border) =>
   `<div class="res-pill ${extraCls || ''}" title="${title}"${border ? ` style="border-color:${border}"` : ''}>${icon} <b>${fmt(val)}</b></div>`;
 
 function activeBottomTab() {
-  if (['citadel', 'campaign', 'patrol', 'mines', 'hunt', 'arena', 'rifts', 'inventory'].includes(ui.tab)) return 'citadel';
+  if (['citadel', 'campaign', 'patrol', 'mines', 'tower', 'hunt', 'arena', 'rifts', 'inventory'].includes(ui.tab)) return 'citadel';
   if (['city', 'army', 'training'].includes(ui.tab)) return 'city';
   return ui.tab;
 }
@@ -1958,6 +1967,7 @@ function renderCitadel() {
   const mSum = calcMinesSummary();
   if (!patrolData && authToken) fetchPatrol();
   if (!minesData && authToken) fetchMines();
+  if (!towerData && authToken) fetchTower();
 
   const rows = [
     {
@@ -1983,6 +1993,12 @@ function renderCitadel() {
       sub: 'Фарм XP, золота, свитков, бомб и редких золотых слитков',
       status: `Локаций: ${HUNT_LOCATIONS.filter(l => p.level >= l.reqLvl).length}/${HUNT_LOCATIONS.length}`,
       badge: state.energy >= HUNT_ENERGY_COST ? 'Блиц' : '', badgeCls: 'amber'
+    },
+    {
+      id: 'tower', icon: gIcon('locations/tower.webp', 'md'), title: 'Башня Испытаний',
+      sub: '50 этажей испытаний · Пыль испытаний и Рунные осколки',
+      status: towerData ? `Этаж ${towerData.tower_max_floor}/${towerData.tower_max_limit || 50}` : 'Загрузка…',
+      badge: towerData && towerData.tower_max_floor >= 1 && !towerData.tower_free_sweep_used ? 'Блиц' : '', badgeCls: 'green'
     },
     {
       id: 'arena', icon: gIcon('battle/bld_arena.webp', 'md'), title: 'Арена',
@@ -2530,7 +2546,7 @@ function renderCityShop() {
     return `
       <div class="shop-item epoch-${selTier.set_key || 'scout'}" style="border-color:${selTier.color}88">
         <div class="equip-slot epoch-${selTier.set_key || 'scout'}" style="width:48px;height:48px;border-color:${selTier.color};cursor:default;flex-shrink:0">
-          <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=8" alt="${it.label}">
+          <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=9" alt="${it.label}">
           ${enh ? `<span class="equip-enh">+${enh}</span>` : ''}
         </div>
         <div style="flex:1;min-width:0">
@@ -2641,7 +2657,7 @@ function renderCityForge() {
       <div class="panel" style="padding:9px 10px;margin-bottom:7px;border-color:${it.rarity_color}55">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
           <div class="equip-slot" style="width:42px;height:42px;border-color:${it.rarity_color};cursor:default;flex-shrink:0">
-            <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=8" alt="${it.label}">
+            <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=9" alt="${it.label}">
             <span class="equip-enh">+${it.enhance_level}</span>
           </div>
           <div style="flex:1;min-width:0">
@@ -3631,6 +3647,7 @@ function render() {
     campaign: renderCampaign,
     patrol: renderPatrolScreen,
     mines: renderMines,
+    tower: renderTower,
     hunt: renderHunt,
     arena: renderArena,
     rifts: renderRifts,
@@ -4189,6 +4206,283 @@ async function digMines() {
   finally { mineBusy = false; render(); }
 }
 
+/* ============ БАШНЯ ИСПЫТАНИЙ (50 ЭТАЖЕЙ) ============ */
+async function fetchTower(forceRender = false) {
+  if (!authToken) return;
+  try {
+    const res = await fetch('/api/tower/state', { headers: { 'Authorization': 'Bearer ' + authToken } });
+    if (res.ok) {
+      const had = !!towerData;
+      towerData = await res.json();
+      syncServerTime(towerData.server_time_ms);
+      if (forceRender || (ui.tab === 'citadel' && !had) || ui.tab === 'tower') render();
+    }
+  } catch (e) { }
+}
+async function fetchTowerLeaderboard(forceRender = false) {
+  if (!authToken) return;
+  try {
+    const res = await fetch('/api/tower/leaderboard', { headers: { 'Authorization': 'Bearer ' + authToken } });
+    if (res.ok) {
+      towerBoard = await res.json();
+      if (forceRender || ui.tab === 'tower') render();
+    }
+  } catch (e) { }
+}
+function setTowerSub(sub) {
+  towerSubTab = sub === 'leaderboard' ? 'leaderboard' : 'climb';
+  render();
+  if (towerSubTab === 'leaderboard' && authToken) fetchTowerLeaderboard(true);
+}
+function closeTowerModal() {
+  const m = $('towerModal');
+  if (m) m.hidden = true;
+}
+function openTowerResultModal(data) {
+  const m = $('towerModal');
+  const box = $('towerModalBox');
+  if (!m || !box) return;
+  const b = data.battle || {};
+  const rw = data.rewards || {};
+  const st = data.state || towerData || {};
+  const meta = data.floor_meta || {};
+  const win = !!b.win;
+  const canNext = win && !st.completed_all && Number(st.tower_defeat_tries || 0) > 0;
+
+  const rewardHtml = win ? `
+    <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:6px 10px;font-size:.8rem;margin-top:6px">
+      <span class="inline-token"><b>+${fmt(rw.gold || 0)}</b> ${gIcon('resources/coins.webp', 'sm')}</span>
+      <span class="inline-token"><b>+${fmt(rw.xp || 0)}</b> ${gIcon('battle/xp_rune.webp', 'sm')}</span>
+      <span class="inline-token"><b>+${fmt(rw.tower_dust || 0)}</b> ${gIcon('resources/tower_dust.webp', 'sm')}</span>
+      <span class="inline-token"><b>+${fmt(rw.rune_shards || 0)}</b> ${gIcon('resources/rune_shards.webp', 'sm')}</span>
+      ${rw.ingots ? `<span class="inline-token" style="color:#fde047"><b>+${rw.ingots}</b> ${gIcon('resources/gold_bars.webp', 'sm')}</span>` : ''}
+      ${rw.scrolls ? `<span class="inline-token"><b>+${rw.scrolls}</b> ${gIcon('resources/scroll_exp.webp', 'sm')}</span>` : ''}
+    </div>` : `<div class="muted" style="margin-top:4px">Попыток при поражении осталось: <b style="color:#fca5a5">${st.tower_defeat_tries}/${st.tower_defeat_tries_max || 3}</b></div>`;
+
+  const logsHtml = (b.highlights && b.highlights.length)
+    ? `<div class="tower-log-scroll">${b.highlights.map(line => `<div>${escHtml(line)}</div>`).join('')}</div>`
+    : '';
+
+  box.innerHTML = rich(`
+    <div class="result ${win ? 'win' : 'lose'}">
+      <b style="font-size:.95rem">${win ? gIcon('battle/trophy_victory.webp', 'sm') + ' Победа! Этаж ' + data.floor + ' пройден' : 'Поражение на ' + data.floor + '-м этаже'}</b>
+      <div class="muted" style="margin-top:3px">${escHtml(meta.name || '')} · Раундов: ${b.rounds || 1} · Выжило: ${b.allies_left || 0}/${b.allies_total || 1}</div>
+      <div class="muted" style="font-size:.72rem;margin-top:2px">Твоя мощь: <b>${fmt(b.player_power || 0)}</b> vs Враги: <b>${fmt(b.enemy_power || 0)}</b></div>
+      ${rewardHtml}
+    </div>
+    ${logsHtml}
+    <div style="display:flex;gap:8px;margin-top:8px">
+      ${canNext ? `<button type="button" class="btn" style="flex:1;margin:0" onclick="closeTowerModal();fightTower()">Следующий этаж (${data.floor + 1})</button>` : ''}
+      <button type="button" class="btn btn-ghost" style="flex:1;margin:0" onclick="closeTowerModal()">Закрыть</button>
+    </div>
+  `);
+  m.hidden = false;
+}
+function renderTower() {
+  if (!towerData && authToken) fetchTower(true);
+  const headHtml = `
+    <div class="screen-head">
+      <b class="inline-token">${gIcon('locations/tower.webp', 'md')} Башня Испытаний</b>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="go('citadel')">← Назад</button>
+    </div>`;
+  if (!towerData) {
+    return `${headHtml}<div class="panel muted">Загрузка Башни Испытаний…</div>`;
+  }
+
+  const t = towerData;
+  const maxFl = Number(t.tower_max_floor || 0);
+  const limitFl = Number(t.tower_max_limit || 50);
+  const tries = Number(t.tower_defeat_tries || 0);
+  const triesMax = Number(t.tower_defeat_tries_max || 3);
+  const resBar = `
+    <div class="tower-res-bar">
+      <div class="tower-res-pill">
+        ${gIcon('resources/tower_dust.webp', 'md')}
+        <div style="min-width:0"><b>${fmt(t.tower_dust || 0)}</b><small>Пыль испытаний</small></div>
+      </div>
+      <div class="tower-res-pill">
+        ${gIcon('resources/rune_shards.webp', 'md')}
+        <div style="min-width:0"><b>${fmt(t.rune_shards || 0)}</b><small>Рунные осколки</small></div>
+      </div>
+    </div>`;
+
+  const subTabsHtml = `
+    <div class="sub-tabs">
+      <button type="button" class="sub-tab ${towerSubTab === 'climb' ? 'active' : ''}" onclick="setTowerSub('climb')">${gIcon('battle/attack_swords.webp', 'sm')} Восхождение</button>
+      <button type="button" class="sub-tab ${towerSubTab === 'leaderboard' ? 'active' : ''}" onclick="setTowerSub('leaderboard')">${gIcon('battle/champion_cup.webp', 'sm')} Рейтинг</button>
+    </div>`;
+
+  if (towerSubTab === 'leaderboard') {
+    if (!towerBoard && authToken) fetchTowerLeaderboard(true);
+    const entries = (towerBoard && towerBoard.entries) || [];
+    const lbHtml = entries.length ? entries.map(e => {
+      const topCls = e.rank === 1 ? 'top1' : (e.rank === 2 ? 'top2' : (e.rank === 3 ? 'top3' : ''));
+      return `
+        <div class="tower-lb-row ${topCls} ${e.is_me ? 'me' : ''}" data-user-id="${e.user_id}">
+          <div class="tower-lb-rank">#${e.rank}</div>
+          <div class="tower-lb-name">${escHtml(e.username)}<span class="tower-lb-sub">Ур. ${e.lord_level}</span></div>
+          <div class="tower-lb-fl">Эт. ${e.tower_max_floor}</div>
+          <div class="tower-lb-pow">${fmt(e.total_power)}</div>
+        </div>`;
+    }).join('') : `<div class="muted" style="text-align:center;padding:14px 4px">Пока никто не покорил 1-й этаж Башни. Стань первым!</div>`;
+
+    return `
+      ${headHtml}
+      ${resBar}
+      ${subTabsHtml}
+      <div class="panel">
+        <div class="b-head">
+          <b>Топ-20 покорителей Башни</b>
+          <span class="muted">Этаж / Мощь</span>
+        </div>
+        <div class="tower-lb-list">${lbHtml}</div>
+      </div>`;
+  }
+
+  // Climb tab
+  const sw = t.sweep_rewards || { gold: 0, tower_dust: 0, rune_shards: 0 };
+  const freeAvail = maxFl >= 1 && !t.tower_free_sweep_used;
+  const paidAvail = maxFl >= 1 && !!t.tower_free_sweep_used && Number(t.paid_sweeps_left || 0) > 0;
+  const paidCost = Number(t.next_paid_sweep_cost || 20);
+  let sweepBtnHtml = '';
+  if (maxFl < 1) {
+    sweepBtnHtml = `<button type="button" class="btn btn-sm btn-ghost" style="margin:0" disabled>Пройдите 1-й этаж для Блица</button>`;
+  } else if (freeAvail) {
+    sweepBtnHtml = `<button type="button" class="btn btn-gold btn-sm" style="margin:0" ${towerBusy ? 'disabled' : ''} onclick="sweepTower(false)"><span class="inline-token">${gIcon('battle/speed_x2.webp', 'sm')} Бесплатный Блиц Башни</span></button>`;
+  } else if (paidAvail) {
+    const canGems = Number(state.gems || 0) >= paidCost;
+    sweepBtnHtml = `<button type="button" class="btn btn-sm" style="margin:0" ${!towerBusy && canGems ? '' : 'disabled'} onclick="sweepTower(true)"><span class="inline-token">${gIcon('battle/speed_x2.webp', 'sm')} Блиц за ${paidCost} ${gIcon('resources/mana_crystals.webp', 'sm')} (ост. ${t.paid_sweeps_left}/${t.tower_paid_sweeps_max || 2})</span></button>`;
+  } else {
+    sweepBtnHtml = `<button type="button" class="btn btn-sm btn-ghost" style="margin:0" disabled>Лимит Блица исчерпан (сброс 04:00 UTC)</button>`;
+  }
+
+  const sweepLootPreview = maxFl >= 1 ? `
+    <div style="display:flex;flex-wrap:wrap;gap:5px 9px;font-size:.76rem;margin:5px 0 7px">
+      <span class="inline-token"><b>+${fmt(sw.gold)}</b> ${gIcon('resources/coins.webp', 'sm')}</span>
+      <span class="inline-token"><b>+${fmt(sw.tower_dust)}</b> ${gIcon('resources/tower_dust.webp', 'sm')}</span>
+      <span class="inline-token"><b>+${fmt(sw.rune_shards)}</b> ${gIcon('resources/rune_shards.webp', 'sm')}</span>
+    </div>` : `<div class="muted" style="font-size:.71rem;margin:4px 0 6px">Ежедневный сбор наград с пройденных этажей откроется после 1-го этажа.</div>`;
+
+  const floors = t.preview_floors || [];
+  const curFloorObj = floors.find(f => f.is_current) || floors[0] || null;
+  const floorsHtml = t.completed_all
+    ? `<div class="result win" style="margin-bottom:8px"><b>${gIcon('battle/trophy_victory.webp', 'sm')} Все 50 этажей Башни Испытаний пройдены!</b><br><span class="muted">Собирай ежедневный Блиц Башни и удерживай позицию в рейтинге.</span></div>`
+    : `<div class="tower-floor-list">${floors.map(fl => {
+        const isCur = !!fl.is_current;
+        const rw = fl.rewards || {};
+        return `
+          <div class="tower-floor-row ${isCur ? 'current' : ''} ${fl.is_boss ? 'boss' : ''}">
+            <div style="min-width:0;flex:1">
+              <div style="font-size:.8rem;font-weight:800;color:${isCur ? '#f8fafc' : '#cbd5e1'}">
+                Этаж ${fl.floor}${fl.is_boss ? '<span class="tower-boss-badge">БОСС</span>' : ''}
+                <span class="muted" style="font-weight:500;font-size:.7rem"> · ${escHtml(fl.name)}</span>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:4px 8px;font-size:.69rem;margin-top:3px">
+                <span class="inline-token">${gIcon('resources/coins.webp', 'sm')} ${fmt(rw.gold || 0)}</span>
+                <span class="inline-token">${gIcon('resources/tower_dust.webp', 'sm')} ${rw.tower_dust || 0}</span>
+                <span class="inline-token">${gIcon('resources/rune_shards.webp', 'sm')} ${rw.rune_shards || 0}</span>
+                ${rw.ingots ? `<span class="inline-token" style="color:#fde047">${gIcon('resources/gold_bars.webp', 'sm')} ${rw.ingots}</span>` : ''}
+                ${rw.scrolls ? `<span class="inline-token">${gIcon('resources/scroll_exp.webp', 'sm')} ${rw.scrolls}</span>` : ''}
+              </div>
+            </div>
+            <div style="text-align:right;flex-shrink:0">
+              <div style="font-size:.73rem;font-weight:800;color:${Number(t.player_power || 0) >= Number(fl.power || 0) ? '#86efac' : '#fca5a5'}">${fmt(fl.power || 0)}</div>
+              <div style="font-size:.63rem;color:var(--muted)">${elIcon(fl.element, 'sm')} ${escHtml(fl.element_name || '')}</div>
+            </div>
+          </div>`;
+      }).join('')}</div>`;
+
+  const canFight = !t.completed_all && tries > 0 && !towerBusy;
+  const fightBtnHtml = t.completed_all ? '' : `
+    <button type="button" class="btn btn-patrol-start" ${canFight ? '' : 'disabled'} onclick="fightTower()">
+      <span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} ${tries > 0 ? `В бой — Этаж ${curFloorObj ? curFloorObj.floor : maxFl + 1}` : 'Попытки на сегодня исчерпаны (0/3)'}</span>
+    </button>`;
+
+  return `
+    ${headHtml}
+    ${resBar}
+    ${subTabsHtml}
+    <div class="panel">
+      <div class="b-head">
+        <b>Этаж ${maxFl} / ${limitFl}</b>
+        <span class="pill ${tries > 0 ? 'p-blue' : ''}">Попытки: <b>${tries} / ${triesMax}</b></span>
+      </div>
+      ${bar(maxFl, limitFl, 'gold')}
+      <div class="muted" style="font-size:.71rem;margin-top:5px">
+        Мощь Лорда и отряда: <b style="color:#f8fafc">${fmt(t.player_power || (lordPower() + squadPower()))}</b> · Победа попытку не тратит
+      </div>
+      <div class="tower-sweep-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+          <b class="inline-token" style="font-size:.8rem">${gIcon('battle/speed_x2.webp', 'sm')} Блиц Башни</b>
+          <span class="muted" style="font-size:.68rem">Сброс 04:00 UTC</span>
+        </div>
+        ${sweepLootPreview}
+        ${sweepBtnHtml}
+      </div>
+    </div>
+    <div class="panel">
+      <div class="b-head">
+        <b>Путь восхождения</b>
+        <span class="muted">Ближайшие этажи</span>
+      </div>
+      ${floorsHtml}
+      ${fightBtnHtml}
+    </div>`;
+}
+async function fightTower() {
+  if (!authToken || towerBusy) return;
+  towerBusy = true;
+  render();
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/tower/fight', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + authToken }
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось начать бой в Башне', 'tw_err');
+    towerData = data.state;
+    if (typeof data.gold === 'number') state.gold = data.gold;
+    if (typeof data.gems === 'number') state.gems = data.gems;
+    if (typeof data.ingots === 'number') state.ingots = data.ingots;
+    if (typeof data.scrolls === 'number') state.scrolls = data.scrolls;
+    if (typeof data.keys === 'number') state.keys = data.keys;
+    if (typeof data.rift_stones === 'number') state.rift_stones = data.rift_stones;
+    if (data.player && typeof data.player.level === 'number') {
+      state.player.level = data.player.level;
+      state.player.xp = data.player.xp;
+    }
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    towerBoard = null;
+    openTowerResultModal(data);
+  } catch (e) { toast('Ошибка связи с сервером', 'tw_net'); }
+  finally { towerBusy = false; render(); }
+}
+async function sweepTower(paid) {
+  if (!authToken || towerBusy) return;
+  towerBusy = true;
+  render();
+  await flushSaveIfPending();
+  try {
+    const res = await fetch('/api/tower/sweep', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+      body: JSON.stringify({ paid: !!paid })
+    });
+    const data = await res.json();
+    if (!res.ok) return toast(data.detail || 'Не удалось выполнить Блиц Башни', 'tw_sw_err');
+    towerData = data.state;
+    if (typeof data.gold === 'number') state.gold = data.gold;
+    if (typeof data.gems === 'number') state.gems = data.gems;
+    if (typeof data._rev === 'number') state._rev = data._rev;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    const rw = data.rewards || {};
+    toast(`${gIcon('locations/tower.webp', 'sm')} Блиц Башни: +${fmt(rw.gold || 0)} ${gIcon('resources/coins.webp', 'sm')}, +${rw.tower_dust || 0} ${gIcon('resources/tower_dust.webp', 'sm')}, +${rw.rune_shards || 0} ${gIcon('resources/rune_shards.webp', 'sm')}`, 'tw_sw_ok', 1);
+  } catch (e) { toast('Ошибка связи с сервером', 'tw_net'); }
+  finally { towerBusy = false; render(); }
+}
+
 /* ============ ПРОФИЛЬ И КАСТОМИЗАЦИЯ ЛОРДА ============ */
 function openProfileModal() {
   go('hero', 'custom');
@@ -4399,6 +4693,8 @@ async function submitAuth(e) {
     else fetchMines();
     if (data.talents) lordTalents = data.talents;
     else fetchLordTalents();
+    if (data.tower) towerData = data.tower;
+    else fetchTower();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
     $('authModal').hidden = true;
     authUi.busy = false;
@@ -4429,6 +4725,8 @@ function logout(silent) {
   lordEquip = { items: [], totals: { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
   patrolData = null;
   minesData = null;
+  towerData = null;
+  towerBoard = null;
   state = defaultState();
   openAuthModal('login');
   if (!silent) toast('Вы вышли из аккаунта', 'logout');
@@ -4466,12 +4764,15 @@ async function bootGame() {
     else fetchMines();
     if (data.talents) lordTalents = data.talents;
     else fetchLordTalents();
+    if (data.tower) towerData = data.tower;
+    else fetchTower();
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
     restoreRouteState();
     validateRouteWithState();
     routeInitialized = true;
     if (ui.tab === 'patrol' && authToken) fetchPatrol(true);
+    if (ui.tab === 'tower' && authToken) fetchTower(true);
     render();
   } catch (e) {
     isOfflineMode = true;
@@ -4505,6 +4806,7 @@ if (typeof document !== 'undefined' && $('hud')) {
         validateRouteWithState();
         render();
         if (ui.tab === 'patrol' && authToken) fetchPatrol(true);
+        if (ui.tab === 'tower' && authToken) fetchTower(true);
       }
     }
   });

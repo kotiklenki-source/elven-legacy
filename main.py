@@ -200,6 +200,35 @@ def init_db() -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS user_tower_state (
+                user_id INTEGER PRIMARY KEY,
+                tower_max_floor INTEGER NOT NULL DEFAULT 0,
+                tower_best_at INTEGER,
+                tower_dust INTEGER NOT NULL DEFAULT 0,
+                rune_shards INTEGER NOT NULL DEFAULT 0,
+                tower_daily_day TEXT NOT NULL DEFAULT '',
+                tower_defeat_tries INTEGER NOT NULL DEFAULT 3,
+                tower_free_sweep_used INTEGER NOT NULL DEFAULT 0,
+                tower_paid_sweeps_used INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        tcols = {r["name"] for r in conn.execute("PRAGMA table_info(user_tower_state)").fetchall()}
+        for col_name, col_ddl in [
+            ("tower_max_floor", "INTEGER NOT NULL DEFAULT 0"),
+            ("tower_best_at", "INTEGER"),
+            ("tower_dust", "INTEGER NOT NULL DEFAULT 0"),
+            ("rune_shards", "INTEGER NOT NULL DEFAULT 0"),
+            ("tower_daily_day", "TEXT NOT NULL DEFAULT ''"),
+            ("tower_defeat_tries", "INTEGER NOT NULL DEFAULT 3"),
+            ("tower_free_sweep_used", "INTEGER NOT NULL DEFAULT 0"),
+            ("tower_paid_sweeps_used", "INTEGER NOT NULL DEFAULT 0"),
+        ]:
+            if col_name not in tcols:
+                conn.execute(f"ALTER TABLE user_tower_state ADD COLUMN {col_name} {col_ddl}")
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS lord_talents (
                 user_id INTEGER PRIMARY KEY,
                 talents_json TEXT NOT NULL DEFAULT '{}',
@@ -1421,6 +1450,7 @@ async def login(payload: LoginPayload):
         patrol_payload = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
         mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
+        tower_payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
 
     return {
@@ -1434,6 +1464,7 @@ async def login(payload: LoginPayload):
         "patrol": patrol_payload,
         "mines": mines_payload,
         "talents": talents_payload,
+        "tower": tower_payload,
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
@@ -1455,6 +1486,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         patrol_payload = get_patrol_payload(conn, user["id"], save_obj, user["lord_level"])
         mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
+        tower_payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
     return {
         "user_id": user["id"],
@@ -1466,6 +1498,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "patrol": patrol_payload,
         "mines": mines_payload,
         "talents": talents_payload,
+        "tower": tower_payload,
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
@@ -2443,6 +2476,702 @@ async def dig_mines(user: sqlite3.Row = Depends(get_current_user)):
         "_rev": save_obj["_rev"],
         **new_mines,
     }
+
+
+# ===================== БАШНЯ ИСПЫТАНИЙ (50 ЭТАЖЕЙ) =====================
+
+TOWER_MAX_FLOOR = 50
+TOWER_DAILY_DEFEAT_TRIES = 3
+TOWER_PAID_SWEEP_MAX = 2
+TOWER_PAID_SWEEP_COSTS = [20, 40]
+
+TOWER_ELEMENTS = {
+    "common":   {"name": "Базовый",  "mult": 1.00, "strong_vs": None,       "fx": {"regen": 0.05}},
+    "frost":    {"name": "Ледяной",  "mult": 1.25, "strong_vs": "infernal", "fx": {"dmgReduce": 0.20, "resilience": 0.12}},
+    "infernal": {"name": "Огненный", "mult": 1.30, "strong_vs": "frost",    "fx": {"critDmg": 0.25}},
+    "ancient":  {"name": "Древний",  "mult": 1.35, "strong_vs": "void",     "fx": {"allyHeal": 0.30}},
+    "void":     {"name": "Теневой",  "mult": 1.45, "strong_vs": "ancient",  "fx": {"lifesteal": 0.25}},
+}
+TOWER_ELEMENT_ORDER = ["common", "frost", "infernal", "ancient", "void"]
+
+TOWER_UNITS = [
+    {"id": "arc_t1", "cls": "archers", "tier": 1, "name": "Лесной разведчик",       "hp": 90,   "atk": 24,  "armor": 6},
+    {"id": "arc_t2", "cls": "archers", "tier": 2, "name": "Лесной лучник",          "hp": 130,  "atk": 36,  "armor": 9},
+    {"id": "arc_t3", "cls": "archers", "tier": 3, "name": "Теневой ассасин",        "hp": 175,  "atk": 55,  "armor": 12},
+    {"id": "arc_t4", "cls": "archers", "tier": 4, "name": "Следопыт ветра",         "hp": 240,  "atk": 78,  "armor": 15},
+    {"id": "arc_t5", "cls": "archers", "tier": 5, "name": "Лунный стрелок",         "hp": 330,  "atk": 110, "armor": 18},
+    {"id": "arc_t6", "cls": "archers", "tier": 6, "name": "Снайпер звёзд",          "hp": 450,  "atk": 155, "armor": 21},
+    {"id": "arc_t7", "cls": "archers", "tier": 7, "name": "Владыка Вечной Охоты",   "hp": 650,  "atk": 230, "armor": 24},
+    {"id": "ent_t1", "cls": "ents",    "tier": 1, "name": "Лесной росток",          "hp": 160,  "atk": 14,  "armor": 14},
+    {"id": "ent_t2", "cls": "ents",    "tier": 2, "name": "Шипастый страж",         "hp": 240,  "atk": 22,  "armor": 20},
+    {"id": "ent_t3", "cls": "ents",    "tier": 3, "name": "Мшистый голем",          "hp": 360,  "atk": 32,  "armor": 26},
+    {"id": "ent_t4", "cls": "ents",    "tier": 4, "name": "Лозовый охотник",        "hp": 510,  "atk": 48,  "armor": 32},
+    {"id": "ent_t5", "cls": "ents",    "tier": 5, "name": "Древний дуб",            "hp": 750,  "atk": 68,  "armor": 38},
+    {"id": "ent_t6", "cls": "ents",    "tier": 6, "name": "Хранитель рощи",         "hp": 1080, "atk": 95,  "armor": 44},
+    {"id": "ent_t7", "cls": "ents",    "tier": 7, "name": "Владыка Мирового Древа", "hp": 1600, "atk": 140, "armor": 50},
+]
+TOWER_UNIT_MAP = {u["id"]: u for u in TOWER_UNITS}
+
+TOWER_CARD_RARITY_MULT = {1: 1.00, 2: 1.18, 3: 1.40, 4: 1.75, 5: 2.25, 6: 3.00}
+TOWER_SQUAD_SLOT_REQS = [1, 1, 1, 10, 20, 35, 50, 70, 85, 100]
+TOWER_CARD_TALENT_FX = {
+    "a5a":  {"critDmg": 0.50},
+    "a5b":  {"doubleShot": 0.20},
+    "a15a": {"armorPen": 0.40},
+    "a15b": {"atkPct": 0.20},
+    "a25a": {"critChance": 0.20, "critDmg": 0.30},
+    "a25b": {"doubleShot": 0.25},
+    "e5a":  {"thorns": 0.25},
+    "e5b":  {"dmgReduce": 0.15},
+    "e15a": {"healAura": 0.04},
+    "e15b": {"hpPct": 0.25},
+    "e25a": {"thorns": 0.35},
+    "e25b": {"dmgReduce": 0.20, "healAura": 0.03},
+}
+
+TOWER_BOSS_NAMES = [
+    "Страж Нижних Врат",
+    "Хранитель Морозного Шпиля",
+    "Вестник Пепельного Зала",
+    "Архонт Золотых Колонн",
+    "Владыка Теневого Бастиона",
+    "Древний Голем Мировых Корней",
+    "Палач Небесного Купола",
+    "Повелитель Звёздного Разлома",
+    "Князь Затмения",
+    "Бессмертный Титан Башни",
+]
+
+
+class TowerSweepPayload(BaseModel):
+    paid: bool = False
+
+
+def _eff_levels(lvl: int) -> int:
+    lvl = max(0, int(lvl or 0))
+    return lvl + (lvl // 5)
+
+
+def _account_xp_need(lvl: int) -> int:
+    return int(round(80 + 5 * (max(1, int(lvl)) ** 2.38)))
+
+
+def _apply_server_account_xp(save_obj: dict[str, Any], xp_gain: int) -> int:
+    player = save_obj.setdefault("player", {"level": 1, "xp": 0})
+    lvl = max(1, int(player.get("level") or 1))
+    xp = max(0, int(player.get("xp") or 0)) + max(0, int(xp_gain))
+    ups = 0
+    while xp >= _account_xp_need(lvl):
+        xp -= _account_xp_need(lvl)
+        lvl += 1
+        ups += 1
+        save_obj["gold"] = int(save_obj.get("gold") or 0) + 250
+        save_obj["gems"] = int(save_obj.get("gems") or 0) + 5
+        save_obj["keys"] = int(save_obj.get("keys") or 0) + 1
+        save_obj["rift_stones"] = int(save_obj.get("rift_stones") or 0) + 1
+        save_obj["ingots"] = int(save_obj.get("ingots") or 0) + 2
+    player["level"] = lvl
+    player["xp"] = xp
+    return ups
+
+
+def _make_server_fighter(
+    unit_id: str,
+    name: str,
+    cls: str,
+    element: str,
+    hp: float,
+    atk: float,
+    armor: float,
+    crit: float,
+    fx: dict[str, float],
+    side: str,
+    row: str = "front",
+) -> dict[str, Any]:
+    el = TOWER_ELEMENTS.get(element, TOWER_ELEMENTS["common"])
+    max_hp = max(1, int(round(hp * (1.0 + fx.get("hpPct", 0.0)))))
+    return {
+        "uid": unit_id,
+        "name": name,
+        "cls": cls,
+        "element": element,
+        "strong_vs": el["strong_vs"],
+        "max_hp": max_hp,
+        "hp": float(max_hp),
+        "atk": max(1, int(round(atk * (1.0 + fx.get("atkPct", 0.0))))),
+        "armor": max(0, int(round(armor))),
+        "crit": max(0.0, float(crit) + fx.get("critChance", 0.0)),
+        "crit_dmg": 1.5 + fx.get("critDmg", 0.0),
+        "resilience": max(0.0, fx.get("resilience", 0.0)),
+        "double_shot": fx.get("doubleShot", 0.0),
+        "armor_pen": min(0.95, fx.get("armorPen", 0.0)),
+        "thorns": fx.get("thorns", 0.0),
+        "dmg_reduce": min(0.75, fx.get("dmgReduce", 0.0)),
+        "heal_aura": fx.get("healAura", 0.0),
+        "lifesteal": fx.get("lifesteal", 0.0),
+        "regen": fx.get("regen", 0.0),
+        "ally_heal": fx.get("allyHeal", 0.0),
+        "side": side,
+        "row": row,
+    }
+
+
+def _fighter_power(f: dict[str, Any]) -> int:
+    return int(round(f["max_hp"] * 0.25 + f["atk"] * 3 + f["armor"] * 2 + min(1.5, f["crit"]) * 40))
+
+
+def build_player_tower_team(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: dict[str, Any],
+    fallback_lord_lvl: int = 1,
+) -> list[dict[str, Any]]:
+    p = save_obj.get("player") or {}
+    lord_lvl = max(1, int(p.get("level") or fallback_lord_lvl or 1))
+    tr = save_obj.get("training") or {}
+    tr_hp = int(tr.get("hp") or 0)
+    tr_atk = int(tr.get("atk") or 0)
+    tr_arm = int(tr.get("armor") or 0)
+    tr_crit = int(tr.get("crit") or 0)
+
+    eq_payload = get_user_equipment_payload(conn, user_id)
+    eq = eq_payload.get("totals") or {}
+    tal_payload = get_lord_talents_payload(conn, user_id, save_obj, lord_lvl)
+    tb = tal_payload.get("bonuses") or {}
+
+    prof = save_obj.get("profile") or {}
+    lord_name = (prof.get("lord_name") or "").strip() or "Эльфийский Лорд"
+    # Build Lord fighter identically to buildLord() in game.js
+    lord_hp = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0)
+    lord_atk = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0)
+    lord_arm = 16 + (lord_lvl - 1) * 3 + _eff_levels(tr_arm) * 5 + float(eq.get("armor") or 0) + float(tb.get("armor_lord") or 0)
+    lord_crit = 0.08 + tr_crit * 0.002 + float(eq.get("crit_pct") or 0) / 100.0
+    lord_fx = {
+        "regen": 0.03,
+        "critDmg": _eff_levels(tr_crit) * 0.01 + float(tb.get("crit_dmg_lord") or 0),
+        "armorPen": float(tb.get("armor_pen_lord") or 0),
+        "resilience": float(tb.get("resilience_lord") or 0),
+    }
+    team = [
+        _make_server_fighter("lord", lord_name, "ents", "common", lord_hp, lord_atk, lord_arm, lord_crit, lord_fx, "a", "front")
+    ]
+
+    cards = save_obj.get("cards") or {}
+    squad_raw = save_obj.get("squad") or []
+    max_slots = sum(1 for req in TOWER_SQUAD_SLOT_REQS if lord_lvl >= req)
+    slot_ids = []
+    if isinstance(squad_raw, list):
+        for idx, uid in enumerate(squad_raw[:max_slots]):
+            if uid and uid in cards and uid in TOWER_UNIT_MAP:
+                slot_ids.append((idx, uid))
+    if not slot_ids:
+        for idx, uid in enumerate(["ent_t1", "arc_t1"]):
+            if uid in cards and uid in TOWER_UNIT_MAP:
+                slot_ids.append((idx, uid))
+
+    for slot_idx, uid in slot_ids:
+        u = TOWER_UNIT_MAP[uid]
+        c = cards[uid] or {}
+        c_lvl = max(1, int(c.get("level") or 1))
+        c_rank = max(1, min(6, int(c.get("rank") or 1)))
+        c_stars = max(0, int(c.get("stars") or 0))
+        c_polish = max(0, int(c.get("polish") or 0))
+        c_el = c.get("element") if c.get("element") in TOWER_ELEMENTS else "common"
+        el_info = TOWER_ELEMENTS[c_el]
+
+        base_mult = (1.0 + 0.08 * (c_lvl - 1)) * TOWER_CARD_RARITY_MULT.get(c_rank, 1.0) * (1.0 + 0.05 * c_stars) * el_info["mult"]
+        fx = dict(el_info["fx"])
+        c_tals = c.get("talents") or {}
+        for tier_req in (5, 15, 25):
+            if c_lvl >= tier_req:
+                tid = c_tals.get(str(tier_req)) or c_tals.get(tier_req)
+                if tid in TOWER_CARD_TALENT_FX:
+                    for fk, fv in TOWER_CARD_TALENT_FX[tid].items():
+                        fx[fk] = fx.get(fk, 0.0) + fv
+        fx["critDmg"] = fx.get("critDmg", 0.0) + _eff_levels(tr_crit) * 0.015 + float(tb.get("crit_dmg_army") or 0)
+        fx["armorPen"] = fx.get("armorPen", 0.0) + float(tb.get("armor_pen_army") or 0)
+        fx["hpPct"] = fx.get("hpPct", 0.0) + float(tb.get("army_hp_pct") or 0)
+        fx["atkPct"] = fx.get("atkPct", 0.0) + float(tb.get("army_atk_pct") or 0)
+        fx["resilience"] = fx.get("resilience", 0.0) + float(tb.get("resilience_army") or 0)
+
+        hp_val = u["hp"] * base_mult + _eff_levels(tr_hp) * 20
+        atk_val = u["atk"] * base_mult * (1.0 + 0.03 * c_polish) + _eff_levels(tr_atk) * 4
+        arm_val = u["armor"] + 2 * c_polish + _eff_levels(tr_arm) * 2 + float(tb.get("armor_army") or 0)
+        crit_val = 0.05 + 0.01 * c_polish + tr_crit * 0.0035
+        row_pos = "back" if slot_idx >= 5 else "front"
+        team.append(_make_server_fighter(uid, u["name"], u["cls"], c_el, hp_val, atk_val, arm_val, crit_val, fx, "a", row_pos))
+
+    return team
+
+
+def tower_floor_target_power(floor: int) -> int:
+    f = max(1, min(TOWER_MAX_FLOOR, int(floor)))
+    base = 2300.0 * (1.124 ** (f - 1)) + 165.0 * ((f - 1) ** 1.72)
+    if f % 5 == 0:
+        base *= 1.25
+    return int(round(base))
+
+
+def tower_floor_rewards(floor: int) -> dict[str, int]:
+    f = max(1, min(TOWER_MAX_FLOOR, int(floor)))
+    is_boss = (f % 5 == 0)
+    gold = int(round(450 + f * 180 + (f ** 1.5) * 35))
+    xp = int(round(40 + f * 14))
+    dust = 12 + f * 3
+    shards = 4 + (f // 2) * 2
+    ingots = 0
+    scrolls = 0
+    if is_boss:
+        gold = int(round(gold * 2.0))
+        xp = int(round(xp * 2.0))
+        dust = int(round(dust * 2.5))
+        shards = int(round(shards * 2.5))
+        ingots = 2 + (f // 5)
+        scrolls = 4 + (f // 5) * 2
+    return {
+        "gold": gold,
+        "xp": xp,
+        "tower_dust": dust,
+        "rune_shards": shards,
+        "ingots": ingots,
+        "scrolls": scrolls,
+    }
+
+
+def tower_sweep_rewards(max_floor: int) -> dict[str, int]:
+    mf = max(0, int(max_floor))
+    if mf < 1:
+        return {"gold": 0, "tower_dust": 0, "rune_shards": 0}
+    return {
+        "gold": 350 * mf,
+        "tower_dust": 10 * mf,
+        "rune_shards": 4 * mf,
+    }
+
+
+def build_tower_floor_enemies(floor: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    f = max(1, min(TOWER_MAX_FLOOR, int(floor)))
+    is_boss = (f % 5 == 0)
+    target_pow = tower_floor_target_power(f)
+    el_key = TOWER_ELEMENT_ORDER[(f - 1) % len(TOWER_ELEMENT_ORDER)]
+    boss_idx = (f // 5) - 1 if is_boss else -1
+    title = TOWER_BOSS_NAMES[boss_idx % len(TOWER_BOSS_NAMES)] if is_boss else f"Стража {f}-го яруса"
+
+    tier = max(1, min(7, 1 + ((f - 1) * 7) // TOWER_MAX_FLOOR))
+    rng = random.Random(7919 * f + 101)
+    # Deterministic 5-enemy squad (2 frontline ents + 3 archers)
+    ent_pool = [u for u in TOWER_UNITS if u["cls"] == "ents" and abs(u["tier"] - tier) <= 1] or [TOWER_UNIT_MAP["ent_t1"]]
+    arc_pool = [u for u in TOWER_UNITS if u["cls"] == "archers" and abs(u["tier"] - tier) <= 1] or [TOWER_UNIT_MAP["arc_t1"]]
+    chosen = [rng.choice(ent_pool), rng.choice(ent_pool), rng.choice(arc_pool), rng.choice(arc_pool), rng.choice(arc_pool)]
+    if is_boss:
+        chosen[0] = dict(chosen[0])
+        chosen[0]["name"] = title
+
+    raw_fighters = []
+    for idx, u in enumerate(chosen):
+        u_el = el_key if (idx == 0 or is_boss) else TOWER_ELEMENT_ORDER[(f + idx) % len(TOWER_ELEMENT_ORDER)]
+        el_info = TOWER_ELEMENTS[u_el]
+        fx = dict(el_info["fx"])
+        if is_boss and idx == 0:
+            fx["resilience"] = fx.get("resilience", 0.0) + 0.10
+        row_pos = "front" if idx < 2 else "back"
+        raw_fighters.append(
+            _make_server_fighter(
+                f"tw_{f}_{idx}",
+                u["name"],
+                u["cls"],
+                u_el,
+                u["hp"] * el_info["mult"] * (1.45 if (is_boss and idx == 0) else 1.0),
+                u["atk"] * el_info["mult"] * (1.25 if (is_boss and idx == 0) else 1.0),
+                u["armor"] + f * 1.5,
+                0.05 + (0.05 if is_boss else 0.0),
+                fx,
+                "e",
+                row_pos,
+            )
+        )
+
+    raw_pow = max(1, sum(_fighter_power(x) for x in raw_fighters))
+    scale = max(0.35, target_pow / float(raw_pow))
+    enemies = []
+    for rf in raw_fighters:
+        ef = dict(rf)
+        ef["max_hp"] = max(20, int(round(rf["max_hp"] * scale)))
+        ef["hp"] = float(ef["max_hp"])
+        ef["atk"] = max(5, int(round(rf["atk"] * scale)))
+        ef["armor"] = max(2, int(round(rf["armor"] * (0.7 + 0.3 * min(4.0, scale)))))
+        enemies.append(ef)
+
+    actual_pow = sum(_fighter_power(x) for x in enemies)
+    meta = {
+        "floor": f,
+        "name": title,
+        "is_boss": is_boss,
+        "element": el_key,
+        "element_name": TOWER_ELEMENTS[el_key]["name"],
+        "power": actual_pow,
+        "rewards": tower_floor_rewards(f),
+    }
+    return meta, enemies
+
+
+def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]) -> dict[str, Any]:
+    """Server-authoritative battle reusing the exact combat formula from game.js."""
+    def alive_list(group: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [x for x in group if x["hp"] > 0]
+
+    def pick_target(foes: list[dict[str, Any]], prefer_front: bool) -> dict[str, Any]:
+        pool = [x for x in foes if x["row"] == "front"] if prefer_front else foes
+        if not pool:
+            pool = foes
+        weights = [2.5 if x["cls"] == "ents" else 1.0 for x in pool]
+        total_w = sum(weights)
+        r = random.random() * total_w
+        for x, w in zip(pool, weights):
+            r -= w
+            if r <= 0:
+                return x
+        return pool[-1]
+
+    ally_power = sum(_fighter_power(x) for x in allies)
+    enemy_power = sum(_fighter_power(x) for x in enemies)
+    highlights: list[str] = []
+    rounds = 0
+    total_ally_dmg = 0
+    total_enemy_dmg = 0
+
+    for rnd in range(1, 31):
+        rounds = rnd
+        for side in ("a", "e"):
+            group = allies if side == "a" else enemies
+            opp_group = enemies if side == "a" else allies
+            for f in group:
+                if f["hp"] <= 0:
+                    continue
+                if not alive_list(opp_group):
+                    break
+                mates = alive_list(group)
+                if f["regen"] > 0 and f["hp"] < f["max_hp"]:
+                    f["hp"] = min(float(f["max_hp"]), f["hp"] + f["max_hp"] * f["regen"])
+                if f["heal_aura"] > 0:
+                    for m in mates:
+                        m["hp"] = min(float(m["max_hp"]), m["hp"] + m["max_hp"] * f["heal_aura"])
+                shots = 1 + (1 if random.random() < f["double_shot"] else 0)
+                for _ in range(shots):
+                    if f["hp"] <= 0:
+                        break
+                    foes = alive_list(opp_group)
+                    if not foes:
+                        break
+                    t = foes[0] if side == "a" else pick_target(foes, True)
+                    dmg = f["atk"] * (0.9 + random.random() * 0.2)
+                    if f["strong_vs"] and f["strong_vs"] == t["element"]:
+                        dmg *= 1.5
+                    eff_crit = max(0.0, f["crit"] - t["resilience"])
+                    crit_tag = ""
+                    if eff_crit >= 1.0 or random.random() < eff_crit:
+                        super_ch = max(0.0, eff_crit - 1.0)
+                        if super_ch > 0 and (super_ch >= 1.0 or random.random() < super_ch):
+                            dmg *= (f["crit_dmg"] + 0.5)
+                            crit_tag = " [сверхкрит]"
+                        else:
+                            dmg *= f["crit_dmg"]
+                            crit_tag = " [крит]"
+                    dmg *= 100.0 / (100.0 + t["armor"] * (1.0 - f["armor_pen"]))
+                    dmg *= (1.0 - t["dmg_reduce"])
+                    dmg_i = max(1, int(round(dmg)))
+                    t["hp"] -= dmg_i
+                    if side == "a":
+                        total_ally_dmg += dmg_i
+                    else:
+                        total_enemy_dmg += dmg_i
+                    if t["thorns"] > 0 and t["hp"] > 0:
+                        refl = int(round(dmg_i * t["thorns"]))
+                        f["hp"] -= refl
+                    if f["lifesteal"] > 0:
+                        f["hp"] = min(float(f["max_hp"]), f["hp"] + dmg_i * f["lifesteal"])
+                    if f["ally_heal"] > 0 and mates:
+                        weakest = min(mates, key=lambda x: x["hp"] / max(1, x["max_hp"]))
+                        weakest["hp"] = min(float(weakest["max_hp"]), weakest["hp"] + dmg_i * f["ally_heal"])
+                    if len(highlights) < 12 and (t["hp"] <= 0 or crit_tag):
+                        ko = " (пал)" if t["hp"] <= 0 else ""
+                        highlights.append(f"Р{rnd}: {f['name']} → {t['name']} −{dmg_i}{crit_tag}{ko}")
+        if not alive_list(enemies) or not alive_list(allies):
+            break
+
+    allies_left = len(alive_list(allies))
+    enemies_left = len(alive_list(enemies))
+    win = enemies_left == 0 and allies_left > 0
+    return {
+        "win": win,
+        "rounds": rounds,
+        "allies_left": allies_left,
+        "allies_total": len(allies),
+        "enemies_left": enemies_left,
+        "enemies_total": len(enemies),
+        "player_power": ally_power,
+        "enemy_power": enemy_power,
+        "total_ally_dmg": total_ally_dmg,
+        "total_enemy_dmg": total_enemy_dmg,
+        "highlights": highlights,
+    }
+
+
+def ensure_tower_state(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row:
+    srv_day = get_server_day()
+    row = conn.execute("SELECT * FROM user_tower_state WHERE user_id = ?", (user_id,)).fetchone()
+    if not row:
+        conn.execute(
+            """
+            INSERT INTO user_tower_state
+            (user_id, tower_max_floor, tower_best_at, tower_dust, rune_shards, tower_daily_day, tower_defeat_tries, tower_free_sweep_used, tower_paid_sweeps_used)
+            VALUES (?, 0, NULL, 0, 0, ?, ?, 0, 0)
+            """,
+            (user_id, srv_day, TOWER_DAILY_DEFEAT_TRIES),
+        )
+        row = conn.execute("SELECT * FROM user_tower_state WHERE user_id = ?", (user_id,)).fetchone()
+    elif str(row["tower_daily_day"] or "") != srv_day:
+        conn.execute(
+            """
+            UPDATE user_tower_state
+            SET tower_daily_day = ?, tower_defeat_tries = ?, tower_free_sweep_used = 0, tower_paid_sweeps_used = 0
+            WHERE user_id = ?
+            """,
+            (srv_day, TOWER_DAILY_DEFEAT_TRIES, user_id),
+        )
+        row = conn.execute("SELECT * FROM user_tower_state WHERE user_id = ?", (user_id,)).fetchone()
+    return row
+
+
+def get_tower_state_payload(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: Optional[dict[str, Any]],
+    fallback_lord_lvl: int = 1,
+) -> dict[str, Any]:
+    row = ensure_tower_state(conn, user_id)
+    max_floor = max(0, min(TOWER_MAX_FLOOR, int(row["tower_max_floor"] or 0)))
+    completed_all = max_floor >= TOWER_MAX_FLOOR
+    next_floor = None if completed_all else (max_floor + 1)
+
+    preview_floors = []
+    if next_floor is not None:
+        end_fl = min(TOWER_MAX_FLOOR, next_floor + 4)
+        for fl in range(next_floor, end_fl + 1):
+            meta, _ = build_tower_floor_enemies(fl)
+            meta["is_current"] = (fl == next_floor)
+            preview_floors.append(meta)
+
+    free_used = int(row["tower_free_sweep_used"] or 0)
+    paid_used = int(row["tower_paid_sweeps_used"] or 0)
+    paid_left = max(0, TOWER_PAID_SWEEP_MAX - paid_used)
+    next_paid_cost = TOWER_PAID_SWEEP_COSTS[min(paid_used, len(TOWER_PAID_SWEEP_COSTS) - 1)] if paid_left > 0 else 0
+
+    team = build_player_tower_team(conn, user_id, save_obj or {}, fallback_lord_lvl)
+    player_power = sum(_fighter_power(x) for x in team)
+
+    return {
+        "tower_max_floor": max_floor,
+        "tower_best_at": row["tower_best_at"],
+        "tower_max_limit": TOWER_MAX_FLOOR,
+        "completed_all": completed_all,
+        "next_floor": next_floor,
+        "tower_dust": int(row["tower_dust"] or 0),
+        "rune_shards": int(row["rune_shards"] or 0),
+        "tower_daily_day": row["tower_daily_day"],
+        "tower_defeat_tries": int(row["tower_defeat_tries"] or 0),
+        "tower_defeat_tries_max": TOWER_DAILY_DEFEAT_TRIES,
+        "tower_free_sweep_used": free_used,
+        "tower_paid_sweeps_used": paid_used,
+        "tower_paid_sweeps_max": TOWER_PAID_SWEEP_MAX,
+        "paid_sweeps_left": paid_left,
+        "next_paid_sweep_cost": next_paid_cost,
+        "sweep_rewards": tower_sweep_rewards(max_floor),
+        "preview_floors": preview_floors,
+        "player_power": player_power,
+        "server_time_ms": utc_now_ms(),
+    }
+
+
+@app.get("/api/tower/state")
+async def api_tower_state(user: sqlite3.Row = Depends(get_current_user)):
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return payload
+
+
+@app.post("/api/tower/fight")
+async def api_tower_fight(user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        trow = ensure_tower_state(conn, user["id"])
+        cur_max = max(0, min(TOWER_MAX_FLOOR, int(trow["tower_max_floor"] or 0)))
+        if cur_max >= TOWER_MAX_FLOOR:
+            raise HTTPException(status_code=400, detail="Все 50 этажей Башни Испытаний уже пройдены!")
+
+        tries_left = int(trow["tower_defeat_tries"] or 0)
+        if tries_left <= 0:
+            raise HTTPException(status_code=400, detail="Попытки поражений на сегодня исчерпаны (сброс в 04:00 UTC)")
+
+        target_floor = cur_max + 1
+        floor_meta, enemies = build_tower_floor_enemies(target_floor)
+        allies = build_player_tower_team(conn, user["id"], save_obj, urow["lord_level"] if urow else 1)
+        battle = run_tower_battle(allies, enemies)
+
+        rewards_given = {"gold": 0, "xp": 0, "tower_dust": 0, "rune_shards": 0, "ingots": 0, "scrolls": 0}
+        level_ups = 0
+        if battle["win"]:
+            rewards_given = floor_meta["rewards"]
+            new_dust = int(trow["tower_dust"] or 0) + rewards_given["tower_dust"]
+            new_shards = int(trow["rune_shards"] or 0) + rewards_given["rune_shards"]
+            conn.execute(
+                """
+                UPDATE user_tower_state
+                SET tower_max_floor = ?, tower_best_at = ?, tower_dust = ?, rune_shards = ?
+                WHERE user_id = ?
+                """,
+                (target_floor, now_ms, new_dust, new_shards, user["id"]),
+            )
+            save_obj["gold"] = int(save_obj.get("gold") or 0) + rewards_given["gold"]
+            if rewards_given["ingots"]:
+                save_obj["ingots"] = int(save_obj.get("ingots") or 0) + rewards_given["ingots"]
+            if rewards_given["scrolls"]:
+                save_obj["scrolls"] = int(save_obj.get("scrolls") or 0) + rewards_given["scrolls"]
+            level_ups = _apply_server_account_xp(save_obj, rewards_given["xp"])
+            save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+            new_lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or 1))
+            conn.execute(
+                "UPDATE users SET lord_level = ?, total_power = ?, save_json = ?, updated_at = ? WHERE id = ?",
+                (new_lord_lvl, battle["player_power"], json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE user_tower_state SET tower_defeat_tries = ? WHERE user_id = ?",
+                (max(0, tries_left - 1), user["id"]),
+            )
+
+        new_state = get_tower_state_payload(conn, user["id"], save_obj, int((save_obj.get("player") or {}).get("level") or user["lord_level"]))
+        conn.commit()
+
+    return {
+        "ok": True,
+        "floor": target_floor,
+        "floor_meta": floor_meta,
+        "battle": battle,
+        "rewards": rewards_given,
+        "level_ups": level_ups,
+        "player": save_obj.get("player"),
+        "gold": int(save_obj.get("gold") or 0),
+        "gems": int(save_obj.get("gems") or 0),
+        "ingots": int(save_obj.get("ingots") or 0),
+        "scrolls": int(save_obj.get("scrolls") or 0),
+        "keys": int(save_obj.get("keys") or 0),
+        "rift_stones": int(save_obj.get("rift_stones") or 0),
+        "_rev": int(save_obj.get("_rev") or 0),
+        "state": new_state,
+    }
+
+
+@app.post("/api/tower/sweep")
+async def api_tower_sweep(payload: TowerSweepPayload, user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        trow = ensure_tower_state(conn, user["id"])
+        max_floor = max(0, min(TOWER_MAX_FLOOR, int(trow["tower_max_floor"] or 0)))
+        if max_floor < 1:
+            raise HTTPException(status_code=400, detail="Сначала пройдите хотя бы 1-й этаж Башни")
+
+        free_used = int(trow["tower_free_sweep_used"] or 0)
+        paid_used = int(trow["tower_paid_sweeps_used"] or 0)
+        gem_cost = 0
+
+        if not payload.paid:
+            if free_used >= 1:
+                raise HTTPException(status_code=400, detail="Бесплатный Блиц Башни на сегодня уже использован")
+            new_free_used = 1
+            new_paid_used = paid_used
+        else:
+            if free_used < 1:
+                raise HTTPException(status_code=400, detail="Сначала используйте бесплатный Блиц дня")
+            if paid_used >= TOWER_PAID_SWEEP_MAX:
+                raise HTTPException(status_code=400, detail="Лимит платных Блицев Башни исчерпан (2/2)")
+            gem_cost = TOWER_PAID_SWEEP_COSTS[min(paid_used, len(TOWER_PAID_SWEEP_COSTS) - 1)]
+            cur_gems = int(save_obj.get("gems") or 0)
+            if cur_gems < gem_cost:
+                raise HTTPException(status_code=400, detail=f"Недостаточно самоцветов (нужно {gem_cost})")
+            save_obj["gems"] = cur_gems - gem_cost
+            new_free_used = free_used
+            new_paid_used = paid_used + 1
+
+        rewards = tower_sweep_rewards(max_floor)
+        new_dust = int(trow["tower_dust"] or 0) + rewards["tower_dust"]
+        new_shards = int(trow["rune_shards"] or 0) + rewards["rune_shards"]
+        save_obj["gold"] = int(save_obj.get("gold") or 0) + rewards["gold"]
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+
+        conn.execute(
+            """
+            UPDATE user_tower_state
+            SET tower_dust = ?, rune_shards = ?, tower_free_sweep_used = ?, tower_paid_sweeps_used = ?
+            WHERE user_id = ?
+            """,
+            (new_dust, new_shards, new_free_used, new_paid_used, user["id"]),
+        )
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        new_state = get_tower_state_payload(conn, user["id"], save_obj, urow["lord_level"] if urow else 1)
+        conn.commit()
+
+    return {
+        "ok": True,
+        "paid": bool(payload.paid),
+        "gem_cost": gem_cost,
+        "rewards": rewards,
+        "gold": int(save_obj.get("gold") or 0),
+        "gems": int(save_obj.get("gems") or 0),
+        "_rev": int(save_obj.get("_rev") or 0),
+        "state": new_state,
+    }
+
+
+@app.get("/api/tower/leaderboard")
+async def api_tower_leaderboard(user: sqlite3.Row = Depends(get_current_user)):
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT u.id AS user_id, u.username, u.lord_level, u.total_power,
+                   t.tower_max_floor, t.tower_best_at
+            FROM user_tower_state t
+            JOIN users u ON u.id = t.user_id
+            WHERE t.tower_max_floor > 0
+            ORDER BY t.tower_max_floor DESC, COALESCE(t.tower_best_at, 9999999999999) ASC
+            LIMIT 20
+            """
+        ).fetchall()
+    board = []
+    for idx, r in enumerate(rows, start=1):
+        board.append({
+            "rank": idx,
+            "user_id": int(r["user_id"]),
+            "username": r["username"],
+            "lord_level": int(r["lord_level"] or 1),
+            "total_power": int(r["total_power"] or 0),
+            "tower_max_floor": int(r["tower_max_floor"] or 0),
+            "tower_best_at": r["tower_best_at"],
+            "is_me": int(r["user_id"]) == int(user["id"]),
+        })
+    return {"ok": True, "entries": board, "server_time_ms": utc_now_ms()}
 
 
 if __name__ == "__main__":

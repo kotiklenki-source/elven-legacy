@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <meta name="theme-color" content="#090b10">
 <title>Elven Legacy: Rift Awakening</title>
-<link rel="stylesheet" href="/static/css/style.css?v=43">
+<link rel="stylesheet" href="/static/css/style.css?v=44">
 </head>
 <body>
 <header id="hud"></header>
@@ -43,9 +43,12 @@
 </div>
 {% include "partials/battle_result_modal.html" %}
 {% include "partials/equipment_modal.html" %}
+<div class="auth-modal" id="towerModal" hidden>
+  <div class="auth-box result-modal-box" id="towerModalBox"></div>
+</div>
 <div id="toasts"></div>
 
-<script src="/static/js/data.js?v=43"></script>
-<script src="/static/js/game.js?v=43"></script>
+<script src="/static/js/data.js?v=44"></script>
+<script src="/static/js/game.js?v=44"></script>
 </body>
 </html>
