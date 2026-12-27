@@ -163,6 +163,17 @@ def init_db() -> None:
             conn.execute("UPDATE user_mines SET boost_mult = 2 WHERE boost_until_ts > 0")
         if "stored_amount" not in mcols:
             conn.execute("ALTER TABLE user_mines ADD COLUMN stored_amount REAL NOT NULL DEFAULT 0")
+        if "boost_x2_until_ts" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN boost_x2_until_ts INTEGER NOT NULL DEFAULT 0")
+        if "boost_x3_until_ts" not in mcols:
+            conn.execute("ALTER TABLE user_mines ADD COLUMN boost_x3_until_ts INTEGER NOT NULL DEFAULT 0")
+        if "boost_x2_until_ts" not in mcols or "boost_x3_until_ts" not in mcols:
+            conn.execute(
+                "UPDATE user_mines SET boost_x3_until_ts = boost_until_ts WHERE boost_until_ts > 0 AND boost_mult >= 3 AND boost_x3_until_ts = 0"
+            )
+            conn.execute(
+                "UPDATE user_mines SET boost_x2_until_ts = boost_until_ts WHERE boost_until_ts > 0 AND boost_mult < 3 AND boost_x2_until_ts = 0"
+            )
         if migrated_mines:
             conn.execute("UPDATE user_mines SET rate_level = level, cart_level = level WHERE level > 1")
         conn.execute(
@@ -171,6 +182,18 @@ def init_db() -> None:
                 user_id INTEGER PRIMARY KEY,
                 dig_date TEXT NOT NULL DEFAULT '',
                 digs_used INTEGER NOT NULL DEFAULT 0,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_arena_state (
+                user_id INTEGER PRIMARY KEY,
+                tickets INTEGER NOT NULL DEFAULT 5,
+                ticket_day TEXT NOT NULL DEFAULT '',
+                ad_claims INTEGER NOT NULL DEFAULT 0,
+                ad_day TEXT NOT NULL DEFAULT '',
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             )
             """
@@ -626,7 +649,10 @@ MINE_EXTEND_GEM_COST = 10
 MINE_BOOST_ENERGY_COST = 15
 MINE_BOOST3_GEM_COST = 15
 MINE_BOOST_DURATION_MS = 2 * 3600 * 1000
+MINE_BOOST_MAX_MS = 12 * 3600 * 1000
 MINE_DIG_DAILY_MAX = 5
+ARENA_BASE_DAILY_TICKETS = 5
+ARENA_MAX_DAILY_ADS = 3
 MINE_DEFS = [
     {"key": "gold_mine",   "name": "Золотой прииск",    "emoji": "🪙", "res": "gold", "res_label": "Золото",       "base_hr": 160.0, "per_lvl_hr": 55.0, "req_ch": 0, "req_lvl": 1},
     {"key": "iron_mine",   "name": "Железная жила",     "emoji": "⛏️", "res": "ore",  "res_label": "Железная руда","base_hr": 4.0,   "per_lvl_hr": 1.6,  "req_ch": 0, "req_lvl": 1},
@@ -994,11 +1020,80 @@ def ensure_user_mines(conn: sqlite3.Connection, user_id: int, now_ms: int) -> No
             conn.execute(
                 """
                 INSERT INTO user_mines
-                (user_id, mine_key, level, rate_level, cart_level, last_claim_ts, boost_until_ts, boost_mult, mine_start_ts, mine_end_ts, stored_amount)
-                VALUES (?, ?, 1, 1, 1, ?, 0, 1, 0, 0, 0)
+                (user_id, mine_key, level, rate_level, cart_level, last_claim_ts, boost_until_ts, boost_mult, boost_x2_until_ts, boost_x3_until_ts, mine_start_ts, mine_end_ts, stored_amount)
+                VALUES (?, ?, 1, 1, 1, ?, 0, 1, 0, 0, 0, 0, 0)
                 """,
                 (user_id, m["key"], now_ms),
             )
+
+
+def sync_arena_state(conn: sqlite3.Connection, user_id: int, save_obj: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Single source of truth in game.db for Arena tickets & daily bonus (reset at 04:00 UTC)."""
+    srv_day = get_server_day()
+    row = conn.execute("SELECT * FROM user_arena_state WHERE user_id = ?", (user_id,)).fetchone()
+    if not row:
+        seed_t = 5
+        seed_td = srv_day
+        seed_ac = 0
+        seed_ad = srv_day
+        if isinstance(save_obj, dict):
+            if save_obj.get("arena_tickets") is not None:
+                seed_t = max(0, int(save_obj.get("arena_tickets") or 0))
+            if save_obj.get("arena_ticket_day"):
+                seed_td = str(save_obj.get("arena_ticket_day"))
+            if save_obj.get("ad_ticket_claims") is not None:
+                seed_ac = max(0, min(ARENA_MAX_DAILY_ADS, int(save_obj.get("ad_ticket_claims") or 0)))
+            if save_obj.get("ad_ticket_day"):
+                seed_ad = str(save_obj.get("ad_ticket_day"))
+        conn.execute(
+            "INSERT INTO user_arena_state (user_id, tickets, ticket_day, ad_claims, ad_day) VALUES (?, ?, ?, ?, ?)",
+            (user_id, seed_t, seed_td, seed_ac, seed_ad),
+        )
+        row = conn.execute("SELECT * FROM user_arena_state WHERE user_id = ?", (user_id,)).fetchone()
+
+    tickets = max(0, int(row["tickets"] or 0))
+    ticket_day = str(row["ticket_day"] or "")
+    ad_claims = max(0, int(row["ad_claims"] or 0))
+    ad_day = str(row["ad_day"] or "")
+    changed = False
+
+    if ticket_day != srv_day:
+        ticket_day = srv_day
+        if tickets < ARENA_BASE_DAILY_TICKETS:
+            tickets = ARENA_BASE_DAILY_TICKETS
+        changed = True
+    if ad_day != srv_day:
+        ad_day = srv_day
+        ad_claims = 0
+        changed = True
+
+    if changed:
+        conn.execute(
+            "UPDATE user_arena_state SET tickets = ?, ticket_day = ?, ad_claims = ?, ad_day = ? WHERE user_id = ?",
+            (tickets, ticket_day, ad_claims, ad_day, user_id),
+        )
+
+    if isinstance(save_obj, dict):
+        if (
+            save_obj.get("arena_tickets") != tickets
+            or save_obj.get("arena_ticket_day") != ticket_day
+            or save_obj.get("ad_ticket_claims") != ad_claims
+            or save_obj.get("ad_ticket_day") != ad_day
+        ):
+            save_obj["arena_tickets"] = tickets
+            save_obj["arena_ticket_day"] = ticket_day
+            save_obj["ad_ticket_claims"] = ad_claims
+            save_obj["ad_ticket_day"] = ad_day
+            changed = True
+
+    return {
+        "arena_tickets": tickets,
+        "arena_ticket_day": ticket_day,
+        "ad_ticket_claims": ad_claims,
+        "ad_ticket_day": ad_day,
+        "ad_left": max(0, ARENA_MAX_DAILY_ADS - ad_claims),
+        "changed": changed,
+    }
 
 
 def ensure_dig_state(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row:
@@ -1029,23 +1124,39 @@ def mine_upgrade_cost(mdef: dict[str, Any], lvl: int, upgrade_type: str = "rate"
     return {"gold": gold, "wood": 40 + lvl * 25, "ore": 0}
 
 
+def _mine_boost_bounds(row: sqlite3.Row) -> tuple[int, int]:
+    keys = row.keys()
+    b2 = int(row["boost_x2_until_ts"] or 0) if "boost_x2_until_ts" in keys else 0
+    b3 = int(row["boost_x3_until_ts"] or 0) if "boost_x3_until_ts" in keys else 0
+    if b2 == 0 and b3 == 0:
+        legacy_u = int(row["boost_until_ts"] or 0)
+        legacy_m = int(row["boost_mult"] or 1) if "boost_mult" in keys else 1
+        if legacy_u > 0:
+            if legacy_m >= 3:
+                b3 = legacy_u
+            else:
+                b2 = legacy_u
+    return b2, b3
+
+
 def _calc_mine_live_acc(row: sqlite3.Row, mdef: dict[str, Any], rate_hr: float, cap_amount: int, now_ms: int) -> tuple[float, int, int]:
     last_ts = int(row["last_claim_ts"] or 0)
     start_ts = int(row["mine_start_ts"] or 0) if "mine_start_ts" in row.keys() else 0
     end_ts = int(row["mine_end_ts"] or 0) if "mine_end_ts" in row.keys() else 0
     stored = float(row["stored_amount"] or 0.0) if "stored_amount" in row.keys() else 0.0
-    boost_until = int(row["boost_until_ts"] or 0)
-    b_mult_raw = int(row["boost_mult"] or 1) if "boost_mult" in row.keys() else 1
+    b2_until, b3_until = _mine_boost_bounds(row)
 
     eff_hours = 0.0
     if start_ts > 0 and end_ts > start_ts:
         prod_start = max(last_ts, start_ts)
         prod_end = min(now_ms, end_ts)
         if prod_end > prod_start:
+            # Independent boost intervals: highest active multiplier wins, never carries x2 time into x3.
+            t3 = min(prod_end, max(prod_start, b3_until)) if b3_until > prod_start else prod_start
+            t2 = min(prod_end, max(t3, b2_until)) if b2_until > t3 else t3
             base_ms = prod_end - prod_start
-            boost_ms = max(0, min(prod_end, boost_until) - prod_start) if (b_mult_raw > 1 and boost_until > prod_start) else 0
-            extra_mul = max(0, b_mult_raw - 1)
-            eff_hours = (base_ms + boost_ms * extra_mul) / 3600000.0
+            extra_ms = (t3 - prod_start) * 2 + (t2 - t3) * 1
+            eff_hours = (base_ms + extra_ms) / 3600000.0
 
     raw_acc = min(float(cap_amount), stored + rate_hr * eff_hours)
     accumulated = min(cap_amount, int(raw_acc))
@@ -1085,10 +1196,16 @@ def serialize_mine(row: sqlite3.Row, lord_lvl: int, chapters: int, now_ms: int) 
     shift_total_sec = max(1, int(round((end_ts - start_ts) / 1000.0))) if is_running else int(MINE_SHIFT_BASE_MS // 1000)
     can_extend = is_running and (end_ts - now_ms) <= (MINE_SHIFT_MAX_MS - MINE_SHIFT_EXTEND_MS)
 
-    boost_until = int(row["boost_until_ts"] or 0)
-    b_mult_raw = int(row["boost_mult"] or 1) if "boost_mult" in row.keys() else 1
-    boost_active = boost_until > now_ms and b_mult_raw > 1
-    boost_mult = b_mult_raw if boost_active else 1
+    b2_until, b3_until = _mine_boost_bounds(row)
+    boost_x3_active = b3_until > now_ms
+    boost_x2_active = b2_until > now_ms
+    boost_active = boost_x3_active or boost_x2_active
+    boost_mult = 3 if boost_x3_active else (2 if boost_x2_active else 1)
+    boost_until = b3_until if boost_x3_active else (b2_until if boost_x2_active else 0)
+    b2_rem_ms = max(0, b2_until - now_ms)
+    b3_rem_ms = max(0, b3_until - now_ms)
+    can_boost_x2 = unlocked and (not boost_x3_active) and (b2_rem_ms < MINE_BOOST_MAX_MS - 5000)
+    can_boost_x3 = unlocked and (b3_rem_ms < MINE_BOOST_MAX_MS - 5000)
 
     if not unlocked:
         raw_acc, accumulated, bonus_ingots, fill_pct = 0.0, 0, 0, 0
@@ -1123,9 +1240,18 @@ def serialize_mine(row: sqlite3.Row, lord_lvl: int, chapters: int, now_ms: int) 
         "shift_total_sec": shift_total_sec,
         "last_claim_ts": int(row["last_claim_ts"] or 0),
         "boost_until_ts": boost_until,
+        "boost_x2_until_ts": b2_until,
+        "boost_x3_until_ts": b3_until,
         "boost_active": boost_active,
         "boost_mult": boost_mult,
+        "boost_x2_active": boost_x2_active,
+        "boost_x3_active": boost_x3_active,
         "boost_left_sec": max(0, int(math.ceil((boost_until - now_ms) / 1000.0))) if boost_active else 0,
+        "boost_x2_left_sec": max(0, int(math.ceil(b2_rem_ms / 1000.0))) if boost_x2_active else 0,
+        "boost_x3_left_sec": max(0, int(math.ceil(b3_rem_ms / 1000.0))) if boost_x3_active else 0,
+        "can_boost_x2": can_boost_x2,
+        "can_boost_x3": can_boost_x3,
+        "boost_max_hours": int(MINE_BOOST_MAX_MS // 3600000),
         "rate_upgrade_cost": mine_upgrade_cost(mdef, rate_lvl, "rate") if rate_lvl < MINE_MAX_LEVEL else {"gold": 0, "wood": 0, "ore": 0},
         "cart_upgrade_cost": mine_upgrade_cost(mdef, cart_lvl, "cart") if cart_lvl < MINE_MAX_LEVEL else {"gold": 0, "wood": 0, "ore": 0},
     }
@@ -1245,6 +1371,7 @@ async def register(payload: RegisterPayload):
         )
         user_id = cur.lastrowid
         token = create_session(conn, user_id)
+        sync_arena_state(conn, user_id, save_obj)
         equip_payload = get_user_equipment_payload(conn, user_id)
         patrol_payload = get_patrol_payload(conn, user_id, save_obj, lord_lvl)
         mines_payload = get_mines_payload(conn, user_id, save_obj, lord_lvl)
@@ -1285,7 +1412,8 @@ async def login(payload: LoginPayload):
         equip_payload = get_user_equipment_payload(conn, user["id"])
         save_obj = json.loads(user["save_json"]) if user["save_json"] else None
         en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
-        if save_obj is not None and en_meta["changed"]:
+        arena_meta = sync_arena_state(conn, user["id"], save_obj)
+        if save_obj is not None and (en_meta["changed"] or arena_meta["changed"]):
             conn.execute(
                 "UPDATE users SET save_json = ? WHERE id = ?",
                 (json.dumps(save_obj, ensure_ascii=False), user["id"]),
@@ -1317,7 +1445,8 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
     save_obj = json.loads(user["save_json"]) if user["save_json"] else None
     with get_db() as conn:
         en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
-        if save_obj is not None and en_meta["changed"]:
+        arena_meta = sync_arena_state(conn, user["id"], save_obj)
+        if save_obj is not None and (en_meta["changed"] or arena_meta["changed"]):
             conn.execute(
                 "UPDATE users SET save_json = ? WHERE id = ?",
                 (json.dumps(save_obj, ensure_ascii=False), user["id"]),
@@ -1369,6 +1498,8 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
                 "server_time_ms": now_ms,
             }
 
+        # Arena tickets are server-authoritative (game.db user_arena_state); never let client save overwrite them.
+        arena_meta = sync_arena_state(conn, user["id"], save_obj)
         new_rev = max(cur_rev, incoming_rev) + 1
         save_obj["_rev"] = new_rev
         save_text = json.dumps(save_obj, ensure_ascii=False)
@@ -1383,7 +1514,17 @@ async def save_progress(payload: SavePayload, user: sqlite3.Row = Depends(get_cu
         talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, lord_lvl)
         conn.commit()
 
-    return {"ok": True, "_rev": new_rev, "energy_meta": en_meta, "talents": talents_payload, "server_time_ms": now_ms}
+    return {
+        "ok": True,
+        "_rev": new_rev,
+        "energy_meta": en_meta,
+        "arena_tickets": arena_meta["arena_tickets"],
+        "arena_ticket_day": arena_meta["arena_ticket_day"],
+        "ad_ticket_claims": arena_meta["ad_ticket_claims"],
+        "ad_ticket_day": arena_meta["ad_ticket_day"],
+        "talents": talents_payload,
+        "server_time_ms": now_ms,
+    }
 
 
 @app.get("/api/talents")
@@ -1439,36 +1580,79 @@ async def claim_ad_reward(payload: AdRewardPayload, user: sqlite3.Row = Depends(
     if payload.reward_type != "arena_ticket":
         raise HTTPException(status_code=400, detail="Неизвестный тип награды")
 
-    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     now_iso = utc_now_iso()
     now_ms = utc_now_ms()
-    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
-
-    if save_obj.get("ad_ticket_day") != today_utc:
-        save_obj["ad_ticket_day"] = today_utc
-        save_obj["ad_ticket_claims"] = 0
-
-    claims = int(save_obj.get("ad_ticket_claims") or 0)
-    if claims >= 3:
-        raise HTTPException(status_code=429, detail="Дневной лимит бонусных билетов исчерпан (3/3)")
-
-    tickets = int(save_obj.get("arena_tickets") if save_obj.get("arena_tickets") is not None else 5)
-    save_obj["arena_tickets"] = tickets + 1
-    save_obj["ad_ticket_claims"] = claims + 1
-    save_text = json.dumps(save_obj, ensure_ascii=False)
 
     with get_db() as conn:
+        row = conn.execute("SELECT save_json FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(row["save_json"]) if (row and row["save_json"]) else {}
+        arena_meta = sync_arena_state(conn, user["id"], save_obj)
+        claims = int(arena_meta["ad_ticket_claims"])
+        if claims >= ARENA_MAX_DAILY_ADS:
+            raise HTTPException(status_code=429, detail="Дневной лимит бонусных билетов исчерпан (3/3)")
+
+        new_tickets = int(arena_meta["arena_tickets"]) + 1
+        new_claims = claims + 1
+        srv_day = arena_meta["ad_ticket_day"]
+        conn.execute(
+            "UPDATE user_arena_state SET tickets = ?, ad_claims = ? WHERE user_id = ?",
+            (new_tickets, new_claims, user["id"]),
+        )
+        save_obj["arena_tickets"] = new_tickets
+        save_obj["arena_ticket_day"] = arena_meta["arena_ticket_day"]
+        save_obj["ad_ticket_claims"] = new_claims
+        save_obj["ad_ticket_day"] = srv_day
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
-            (save_text, now_iso, user["id"]),
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
         )
         conn.commit()
 
     return {
         "ok": True,
-        "arena_tickets": save_obj["arena_tickets"],
-        "ad_ticket_claims": save_obj["ad_ticket_claims"],
-        "ad_ticket_day": today_utc,
+        "arena_tickets": new_tickets,
+        "arena_ticket_day": arena_meta["arena_ticket_day"],
+        "ad_ticket_claims": new_claims,
+        "ad_ticket_day": srv_day,
+        "ad_left": max(0, ARENA_MAX_DAILY_ADS - new_claims),
+        "_rev": save_obj["_rev"],
+        "server_time_ms": now_ms,
+    }
+
+
+@app.post("/api/arena/spend-ticket")
+async def spend_arena_ticket(user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    with get_db() as conn:
+        row = conn.execute("SELECT save_json FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(row["save_json"]) if (row and row["save_json"]) else {}
+        arena_meta = sync_arena_state(conn, user["id"], save_obj)
+        cur_tickets = int(arena_meta["arena_tickets"])
+        if cur_tickets < 1:
+            raise HTTPException(status_code=400, detail="Нет Билетов Арены! Возьмите бонус дня или ждите 04:00 UTC.")
+
+        new_tickets = cur_tickets - 1
+        conn.execute(
+            "UPDATE user_arena_state SET tickets = ? WHERE user_id = ?",
+            (new_tickets, user["id"]),
+        )
+        save_obj["arena_tickets"] = new_tickets
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        conn.commit()
+
+    return {
+        "ok": True,
+        "arena_tickets": new_tickets,
+        "arena_ticket_day": arena_meta["arena_ticket_day"],
+        "ad_ticket_claims": arena_meta["ad_ticket_claims"],
+        "ad_ticket_day": arena_meta["ad_ticket_day"],
+        "_rev": save_obj["_rev"],
         "server_time_ms": now_ms,
     }
 
@@ -2148,13 +2332,26 @@ async def boost_mine(payload: MineBoostPayload, user: sqlite3.Row = Depends(get_
         if row:
             _materialize_mine(conn, row, user["id"], now_ms)
 
+        b2_until, b3_until = _mine_boost_bounds(row) if row else (0, 0)
+        b3_active = b3_until > now_ms
+
         if mult == 3:
+            b3_rem = max(0, b3_until - now_ms)
+            if b3_rem >= MINE_BOOST_MAX_MS - 5000:
+                raise HTTPException(status_code=400, detail="Достигнут лимит буста ×3 (12 ч)")
             cur_gems = int(save_obj.get("gems") or 0)
             if cur_gems < MINE_BOOST3_GEM_COST:
                 raise HTTPException(status_code=400, detail=f"Нужно {MINE_BOOST3_GEM_COST} самоцветов")
             save_obj["gems"] = cur_gems - MINE_BOOST3_GEM_COST
+            new_b2 = b2_until
+            new_b3 = min(now_ms + MINE_BOOST_MAX_MS, max(now_ms, b3_until) + MINE_BOOST_DURATION_MS)
             new_mult = 3
         else:
+            if b3_active:
+                raise HTTPException(status_code=400, detail="На шахте уже активен буст ×3")
+            b2_rem = max(0, b2_until - now_ms)
+            if b2_rem >= MINE_BOOST_MAX_MS - 5000:
+                raise HTTPException(status_code=400, detail="Достигнут лимит буста ×2 (12 ч)")
             en_meta = sync_energy_state(save_obj, user["lord_level"], now_ms)
             cur_en = int(save_obj.get("energy") or 0)
             if cur_en < MINE_BOOST_ENERGY_COST:
@@ -2162,13 +2359,15 @@ async def boost_mine(payload: MineBoostPayload, user: sqlite3.Row = Depends(get_
             if cur_en >= en_meta["max_energy"]:
                 save_obj["energyTs"] = now_ms
             save_obj["energy"] = cur_en - MINE_BOOST_ENERGY_COST
-            new_mult = 3 if (m["boost_active"] and m["boost_mult"] >= 3) else 2
+            new_b2 = min(now_ms + MINE_BOOST_MAX_MS, max(now_ms, b2_until) + MINE_BOOST_DURATION_MS)
+            new_b3 = b3_until
+            new_mult = 2
 
         save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
-        new_until = max(now_ms, int(m["boost_until_ts"] or 0)) + MINE_BOOST_DURATION_MS
+        legacy_until = max(new_b2, new_b3)
         conn.execute(
-            "UPDATE user_mines SET boost_until_ts = ?, boost_mult = ? WHERE user_id = ? AND mine_key = ?",
-            (new_until, new_mult, user["id"], payload.mine_key),
+            "UPDATE user_mines SET boost_until_ts = ?, boost_mult = ?, boost_x2_until_ts = ?, boost_x3_until_ts = ? WHERE user_id = ? AND mine_key = ?",
+            (legacy_until, new_mult, new_b2, new_b3, user["id"], payload.mine_key),
         )
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -2194,10 +2393,13 @@ async def dig_mines(user: sqlite3.Row = Depends(get_current_user)):
     lord_lvl, chapters = _progress_from_save(save_obj, user["lord_level"])
 
     with get_db() as conn:
+        mines_cur = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
+        if int(mines_cur.get("active_count") or 0) < 1:
+            raise HTTPException(status_code=400, detail="Сначала запустите хотя бы одну шахту")
         dig_row = ensure_dig_state(conn, user["id"])
         used = int(dig_row["digs_used"] or 0)
         if used >= MINE_DIG_DAILY_MAX:
-            raise HTTPException(status_code=400, detail="Попытки копания на сегодня исчерпаны (сброс в 04:00 UTC)")
+            raise HTTPException(status_code=400, detail="Попытки разведки шахт на сегодня исчерпаны (сброс в 04:00 UTC)")
 
         scale = 1.0 + lord_lvl * 0.08 + chapters * 0.12
         gold_gain = int(round(random.randint(140, 240) * scale))
