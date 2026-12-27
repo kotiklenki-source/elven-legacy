@@ -1301,7 +1301,8 @@ function setHeroSub(sub) {
   }
 }
 function setForgeTab(ft) {
-  ui.forgeTab = ['polish', 'enchant', 'runes'].includes(ft) ? ft : 'polish';
+  openEnchantSlot = null;
+  ui.forgeTab = ['polish', 'enhance', 'enchant', 'runes'].includes(ft) ? ft : 'polish';
   render();
   if (authToken) {
     if (ui.forgeTab === 'runes') fetchRunes(true);
@@ -1317,7 +1318,10 @@ function buildRouteHash() {
     if (!ui.citySub) return '#city';
     if (ui.citySub === 'army' && ui.cardId) return `#city/army/${ui.cardId}`;
     if (ui.citySub === 'training' && ui.trainSub === 'talents') return '#city/training/talents';
-    if (ui.citySub === 'forge' && ui.forgeTab) return `#city/forge/${ui.forgeTab}`;
+    if (ui.citySub === 'forge' && ui.forgeTab) {
+      if (ui.forgeTab === 'enchant' && openEnchantSlot) return `#city/forge/enchant/${openEnchantSlot}`;
+      return `#city/forge/${ui.forgeTab}`;
+    }
     return `#city/${ui.citySub}`;
   }
   return `#${ui.tab || 'citadel'}`;
@@ -1331,6 +1335,7 @@ function saveRouteState() {
       trainSub: ui.trainSub,
       cardId: ui.cardId,
       forgeTab: ui.forgeTab,
+      openEnchantSlot: openEnchantSlot || null,
       shopTierIdx: ui.shopTierIdx
     }));
   } catch (e) { }
@@ -1341,7 +1346,7 @@ function saveRouteState() {
     }
   }
 }
-function applyRouteParts(tab, sub, extra) {
+function applyRouteParts(tab, sub, extra, extra2) {
   const validTabs = ['citadel', 'campaign', 'patrol', 'mines', 'tower', 'hunt', 'arena', 'rifts', 'hero', 'city', 'inventory', 'clans', 'training', 'army'];
   if (!validTabs.includes(tab)) return false;
   if (tab === 'army') { tab = 'city'; sub = 'army'; }
@@ -1363,7 +1368,10 @@ function applyRouteParts(tab, sub, extra) {
     ui.citySub = validCitySubs.includes(sub) ? sub : null;
     ui.cardId = (ui.citySub === 'army' && extra) ? extra : null;
     if (ui.citySub === 'training' && (extra === 'talents' || extra === 'stats')) ui.trainSub = extra;
-    if (ui.citySub === 'forge' && ['polish', 'enchant', 'runes'].includes(extra)) ui.forgeTab = extra;
+    if (ui.citySub === 'forge' && ['polish', 'enhance', 'enchant', 'runes'].includes(extra)) {
+      ui.forgeTab = extra;
+      openEnchantSlot = (extra === 'enchant' && extra2) ? extra2 : null;
+    }
   } else {
     ui.citySub = null;
     ui.cardId = null;
@@ -1377,14 +1385,15 @@ function restoreRouteState() {
       const p = JSON.parse(raw);
       if (p && applyRouteParts(p.tab, p.tab === 'hero' ? p.heroSub : p.citySub, p.cardId)) {
         if (p.trainSub === 'talents' || p.trainSub === 'stats') ui.trainSub = p.trainSub;
-        if (['polish', 'enchant', 'runes'].includes(p.forgeTab)) ui.forgeTab = p.forgeTab;
+        if (['polish', 'enhance', 'enchant', 'runes'].includes(p.forgeTab)) ui.forgeTab = p.forgeTab;
+        if (ui.forgeTab === 'enchant' && p.openEnchantSlot) openEnchantSlot = p.openEnchantSlot;
         if (typeof p.shopTierIdx === 'number' || p.shopTierIdx === null) ui.shopTierIdx = p.shopTierIdx;
       }
     }
   } catch (e) { }
   if (typeof window !== 'undefined' && window.location.hash && window.location.hash.length > 1) {
     const parts = window.location.hash.slice(1).split('/');
-    applyRouteParts(parts[0], parts[1], parts[2]);
+    applyRouteParts(parts[0], parts[1], parts[2], parts[3]);
   }
 }
 function validateRouteWithState() {
@@ -1779,7 +1788,6 @@ async function testResources() {
   if (enchantsData) enchantsData.ingots = state.ingots;
   render();
   if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
-  if (!$('enchantModal').hidden && openEnchantSlot) openEnchantModal(openEnchantSlot);
   toast(`${gIcon('resources/supply_box.webp', 'sm')} Тест-ресурсы: +5M 🪙, +10k оск. рун, +600 🟨, +2 000 XP, +50 крист., полная ⚡!`, 'test_res', 1);
 }
 
@@ -2718,7 +2726,7 @@ async function buyEquipTier(slotKey, reqLevel) {
 }
 
 function renderCityForge() {
-  const curTab = ['polish', 'enchant', 'runes'].includes(ui.forgeTab) ? ui.forgeTab : 'polish';
+  const curTab = ['polish', 'enhance', 'enchant', 'runes'].includes(ui.forgeTab) ? ui.forgeTab : 'polish';
   const headHtml = `
     <div class="screen-head">
       <b style="display:inline-flex;align-items:center;gap:6px">${gIcon('equipment/city_forge.webp', 'md')} Кузница</b>
@@ -2726,6 +2734,7 @@ function renderCityForge() {
     </div>
     <div class="forge-tabs">
       <button type="button" class="sub-tab ${curTab === 'polish' ? 'active' : ''}" onclick="setForgeTab('polish')">Шлифовка</button>
+      <button type="button" class="sub-tab ${curTab === 'enhance' ? 'active' : ''}" onclick="setForgeTab('enhance')">Заточка</button>
       <button type="button" class="sub-tab ${curTab === 'enchant' ? 'active' : ''}" onclick="setForgeTab('enchant')">Зачарование</button>
       <button type="button" class="sub-tab ${curTab === 'runes' ? 'active' : ''}" onclick="setForgeTab('runes')">Руны</button>
     </div>`;
@@ -2734,7 +2743,7 @@ function renderCityForge() {
     return headHtml + renderHeroRunes();
   }
   if (curTab === 'enchant') {
-    return headHtml + renderForgeEnchants();
+    return openEnchantSlot ? renderEnchantSlotPage(openEnchantSlot) : (headHtml + renderForgeEnchants());
   }
 
   const items = (lordEquip && lordEquip.items) || [];
@@ -2743,9 +2752,47 @@ function renderCityForge() {
     return `${headHtml}<div class="panel muted">Загрузка кузницы…</div>`;
   }
   const emap = lordEnchantSlotMap();
+
+  if (curTab === 'enhance') {
+    const slotBase = {
+      helmet: [4, 3], shoulders: [45, 24], chest: [70, 36], cloak: [3, 2], gloves: [6, 4], belt: [40, 20], boots: [35, 18],
+      weapon: [12, 7], offhand: [6, 4], amulet: [50, 26], ring1: [1.5, 0.6], ring2: [9, 5], bracelet: [1.2, 0.5], relic: [11, 6]
+    };
+    const enhList = items.map(it => {
+      const enhMax = it.enhance_level >= 15;
+      const canEnh = !enhMax && state.gold >= it.enhance_cost.gold && state.ore >= it.enhance_cost.ore;
+      const es = emap[it.slot_key];
+      const enchTag = (es && es.tier > 0) ? ` · <span style="color:${es.rank_color};font-weight:700">${es.rank_short}</span>` : '';
+      const [, per] = slotBase[it.slot_key] || [10, 5];
+      const nextStepApprox = it.main_stat_type === 'crit' ? `+${per}%` : `+${Math.round(per * (1 + (it.tier_index || 0) * 0.25))}`;
+      return `
+        <div class="panel" style="padding:9px 10px;margin-bottom:7px;border-color:${it.rarity_color}55">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+            <div class="equip-slot" style="width:42px;height:42px;border-color:${it.rarity_color};cursor:default;flex-shrink:0">
+              <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=9" alt="${it.label}">
+              <span class="equip-enh">+${it.enhance_level}</span>
+            </div>
+            <div style="flex:1;min-width:0">
+              <b style="font-size:.82rem">${it.name}</b>
+              <div class="muted" style="font-size:.7rem">
+                <span style="color:${it.rarity_color};font-weight:700">${it.rarity_name}</span> · Ур.${it.req_level || 1}${enchTag}
+              </div>
+              <div style="font-size:.71rem">
+                Стат: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b>${!enhMax ? ` <span class="muted">· след. ≈ ${nextStepApprox}</span>` : ''}
+              </div>
+            </div>
+          </div>
+          ${enhMax
+            ? `<button type="button" class="btn btn-ghost btn-sm" style="width:100%;margin:0" disabled>МАКСИМАЛЬНАЯ ЗАТОЧКА (+15)</button>`
+            : `<button type="button" class="btn btn-sm" style="width:100%;margin:0" ${canEnh && !equipBusy ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить до +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
+        </div>`;
+    }).join('');
+    return `${headHtml}
+      <div class="local-res-bar">${pill('🪙', state.gold, 'Золото')}${pill('⛏️', state.ore, 'Железная руда')}${pill('🟨', state.ingots, 'Золотые слитки', 'ingot-pill')}</div>
+      ${enhList}`;
+  }
+
   const list = items.map(it => {
-    const enhMax = it.enhance_level >= 15;
-    const canEnh = !enhMax && state.gold >= it.enhance_cost.gold && state.ore >= it.enhance_cost.ore;
     const canPol = state.gold >= it.polish_cost.gold && state.ingots >= it.polish_cost.ingots;
     const es = emap[it.slot_key];
     const enchTag = (es && es.tier > 0) ? ` · <span style="color:${es.rank_color};font-weight:700">${es.rank_short}</span>` : '';
@@ -2784,12 +2831,7 @@ function renderCityForge() {
           <span>Шлифовка: <b>${it.polish_pct}%</b></span>
           <span>Доп.: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></span>
         </div>
-        <div class="row" style="gap:6px">
-          <button type="button" class="btn btn-gold btn-sm" style="margin:0;flex:1" ${canPol && !equipBusy ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>
-          ${enhMax
-            ? `<span class="b-lvl max" style="align-self:center">+15</span>`
-            : `<button type="button" class="btn btn-sm" style="margin:0;flex:0 0 auto" ${canEnh && !equipBusy ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">+${it.enhance_level + 1} (${it.enhance_cost.ore} ⛏️)</button>`}
-        </div>`;
+        <button type="button" class="btn btn-gold btn-sm" style="width:100%;margin:0" ${canPol && !equipBusy ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>`;
     }
 
     return `
@@ -4856,7 +4898,7 @@ function fmtRuneStatsRich(st) {
     st.crit_pct ? `<span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} <b>+${Number(st.crit_pct).toFixed(1)}%</b></span>` : ''
   ].filter(Boolean).join(' ');
 }
-// ===== ЗАЧАРОВАНИЕ 14 СЛОТОВ (Кузница -> Зачарование + #enchantModal) =====
+// ===== ЗАЧАРОВАНИЕ 14 СЛОТОВ (Кузница -> Зачарование -> #city/forge/enchant/<slot_key>) =====
 async function fetchEnchants(forceRender = false) {
   if (!authToken) return;
   try {
@@ -4865,14 +4907,21 @@ async function fetchEnchants(forceRender = false) {
       const had = !!enchantsData;
       enchantsData = await res.json();
       if (forceRender || !had) render();
-      if (!$('enchantModal').hidden && openEnchantSlot) openEnchantModal(openEnchantSlot);
     }
   } catch (e) { }
 }
-function closeEnchantModal() {
+function openEnchantSlotPage(slotKey) {
+  openEnchantSlot = slotKey;
+  ui.tab = 'city';
+  ui.citySub = 'forge';
+  ui.forgeTab = 'enchant';
+  render();
+  window.scrollTo(0, 0);
+}
+function closeEnchantSlotPage() {
   openEnchantSlot = null;
-  const m = $('enchantModal');
-  if (m) m.hidden = true;
+  render();
+  window.scrollTo(0, 0);
 }
 function renderForgeEnchants() {
   if (!enchantsData && authToken) fetchEnchants(true);
@@ -4901,7 +4950,7 @@ function renderForgeEnchants() {
         <div class="ench-card-stats">${stTxt}</div>
         ${isMax
           ? `<span class="b-lvl max" style="text-align:center;width:100%">Макс. ранг</span>`
-          : `<button type="button" class="btn btn-sm" style="margin:0;width:100%" onclick="openEnchantModal('${s.slot_key}')">${s.tier > 0 ? 'Улучшить' : 'Выбрать'}</button>`}
+          : `<button type="button" class="btn btn-sm" style="margin:0;width:100%" onclick="openEnchantSlotPage('${s.slot_key}')">${s.tier > 0 ? 'Улучшить' : 'Выбрать'}</button>`}
       </div>`;
   }).join('');
 
@@ -4931,11 +4980,16 @@ function renderForgeEnchants() {
 
     <div class="ench-grid">${cardsHtml}</div>`;
 }
-function openEnchantModal(slotKey) {
-  if (!enchantsData) return;
+function renderEnchantSlotPage(slotKey) {
+  if (!enchantsData && authToken) fetchEnchants(true);
+  if (!enchantsData) {
+    return `<div class="screen-head"><b>Зачарование</b><button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeEnchantSlotPage()">← Зачарование</button></div><div class="panel muted">Загрузка…</div>`;
+  }
   const slot = (enchantsData.slots || []).find(s => s.slot_key === slotKey);
-  if (!slot) return closeEnchantModal();
-  openEnchantSlot = slotKey;
+  if (!slot) {
+    openEnchantSlot = null;
+    return renderForgeEnchants();
+  }
   const ranks = enchantsData.ranks || [];
   const curTier = Number(slot.tier || 0);
   const curTotalCost = Number(slot.current_total_cost || 0);
@@ -4943,35 +4997,35 @@ function openEnchantModal(slotKey) {
   const ingots = Number(state.ingots || 0);
   const critPct = Number(enchantsData.crit_chance_pct || 12);
 
-  const rowsHtml = ranks.map(r => {
+  const cardsHtml = ranks.map(r => {
     const isPassed = r.tier < curTier;
     const isCurrent = r.tier === curTier;
     const cost = Math.max(0, Number(r.total_cost) - curTotalCost);
     const deltaPow = Math.max(0, Number(r.power || 0) - curPow);
     const canBuy = !isPassed && !isCurrent && ingots >= cost && !enchantBusy;
-    const rowCls = `ench-rank-row tier-${r.tier}${isCurrent ? ' current' : ''}${isPassed ? ' passed' : ''}`;
-    let rightHtml = '';
+    const cardCls = `ench-rank-card tier-${r.tier}${isCurrent ? ' current' : ''}${isPassed ? ' passed' : ''}`;
+    let btnHtml = '';
     if (isCurrent) {
-      rightHtml = `<span class="b-lvl" style="border-color:${r.color};color:${r.color}">Текущий</span>`;
+      btnHtml = `<span class="b-lvl" style="border-color:${r.color};color:${r.color};text-align:center;width:100%">Текущий</span>`;
     } else if (isPassed) {
-      rightHtml = `<span class="b-lvl max">Пройдено</span>`;
+      btnHtml = `<span class="b-lvl max" style="text-align:center;width:100%">Пройдено</span>`;
     } else {
       const strikeHtml = curTier > 0 ? `<span class="ench-strike">${fmt(r.total_cost)}</span>` : '';
-      rightHtml = `
-        <button type="button" class="btn btn-gold btn-sm" style="margin:0;white-space:nowrap;flex-shrink:0" ${canBuy ? '' : 'disabled'} onclick="upgradeSlotEnchant('${slot.slot_key}', ${r.tier})">
-          <span class="inline-token">${strikeHtml}${fmt(cost)} ${gIcon('resources/gold_bars.webp', 'sm')}</span>
+      btnHtml = `
+        <button type="button" class="btn btn-gold btn-sm" style="margin:0;width:100%;padding:5px 4px;font-size:.7rem" ${canBuy ? '' : 'disabled'} onclick="upgradeSlotEnchant('${slot.slot_key}', ${r.tier})">
+          <span class="inline-token">Купить · ${strikeHtml}${fmt(cost)} ${gIcon('resources/gold_bars.webp', 'sm')}</span>
         </button>`;
     }
     return `
-      <div class="${rowCls}" style="border-color:${r.color}88">
-        <div style="min-width:0;flex:1">
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-            <b style="font-size:.76rem;color:${r.color}">${r.tier}. ${r.name}</b>
-            ${(!isPassed && !isCurrent && deltaPow > 0) ? `<span style="font-size:.62rem;color:#4ade80;font-weight:700">+${fmt(deltaPow)} Силы</span>` : ''}
+      <div class="${cardCls}" style="border-color:${r.color}88">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+            <b style="font-size:.74rem;color:${r.color};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${r.tier}. ${r.name}</b>
           </div>
-          <div style="font-size:.64rem;color:#cbd5e1">+${fmt(r.hp)} HP · +${fmt(r.atk)} АТК · +${fmt(r.armor)} Бр.</div>
+          ${(!isPassed && !isCurrent && deltaPow > 0) ? `<div style="font-size:.61rem;color:#4ade80;font-weight:700">+${fmt(deltaPow)} Силы</div>` : ''}
+          <div style="font-size:.63rem;color:#cbd5e1;margin-top:2px">+${fmt(r.hp)} HP · +${fmt(r.atk)} АТК · +${fmt(r.armor)} Бр.</div>
         </div>
-        ${rightHtml}
+        ${btnHtml}
       </div>`;
   }).join('');
 
@@ -4979,33 +5033,33 @@ function openEnchantModal(slotKey) {
     ? `+${fmt(slot.stats.hp)} HP · +${fmt(slot.stats.atk)} АТК · +${fmt(slot.stats.armor)} Бр.`
     : 'Слот ещё не зачарован';
 
-  $('enchantModalBox').innerHTML = rich(`
-    <div style="display:flex;align-items:center;gap:9px;margin-bottom:6px;text-align:left">
+  return `
+    <div class="screen-head" style="margin-bottom:8px">
+      <b style="font-size:.9rem">${slot.label} · Зачарование</b>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeEnchantSlotPage()">← Зачарование</button>
+    </div>
+
+    <div class="panel" style="display:flex;align-items:center;gap:9px;padding:9px 10px;margin-bottom:8px;border-color:${slot.rank_color}88">
       <div class="equip-slot" style="width:44px;height:44px;border-color:${slot.rank_color};cursor:default;flex-shrink:0">
         <img class="equip-slot-img" src="/static/assets/icons/equipment/${slot.slot_key}.webp?v=9" alt="${slot.label}">
       </div>
       <div style="flex:1;min-width:0">
-        <b style="font-size:.88rem">${slot.label}</b>
-        <div style="font-size:.71rem;color:${slot.rank_color};font-weight:700">${slot.rank_name}</div>
-        <div class="muted" style="font-size:.65rem">${curBonusTxt}</div>
+        <div style="font-size:.78rem;font-weight:800;color:${slot.rank_color}">${slot.rank_name}</div>
+        <div class="muted" style="font-size:.67rem">${curBonusTxt}</div>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeEnchantModal()">✕</button>
+      <div style="text-align:right;flex-shrink:0">
+        <div class="inline-token" style="font-size:.78rem;font-weight:800;color:#fde047">${fmt(ingots)} ${gIcon('resources/gold_bars.webp', 'sm')}</div>
+        <div style="font-size:.6rem;color:#fde047">Крит +1: ${critPct}%</div>
+      </div>
     </div>
 
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:.71rem;background:#0a0e17;border:1px solid var(--border);border-radius:8px;padding:5px 8px">
-      <span class="inline-token">Баланс: <b>${fmt(ingots)}</b> ${gIcon('resources/gold_bars.webp', 'sm')}</span>
-      <span style="color:#fde047;font-size:.65rem">Шанс бонуса +1 ранг: ${critPct}%</span>
-    </div>
-
-    <div class="ench-rank-list">${rowsHtml}</div>
-    <div class="muted" style="font-size:.63rem;margin-top:4px">Цена накопительная: ранее потраченное вычитается. Зачарование сохраняется при смене вещи.</div>
-  `);
-  $('enchantModal').hidden = false;
+    <div class="ench-rank-list">${cardsHtml}</div>
+    <div class="muted" style="font-size:.64rem;margin-top:4px;text-align:center">Цена накопительная: ранее потраченное вычитается. Зачарование сохраняется при смене вещи.</div>`;
 }
 async function upgradeSlotEnchant(slotKey, targetTier) {
   if (!authToken || enchantBusy) return;
   enchantBusy = true;
-  if (!$('enchantModal').hidden && openEnchantSlot === slotKey) openEnchantModal(slotKey);
+  render();
   await flushSaveIfPending();
   try {
     const res = await fetch('/api/enchants/upgrade', {
@@ -5032,7 +5086,6 @@ async function upgradeSlotEnchant(slotKey, targetTier) {
   finally {
     enchantBusy = false;
     render();
-    if (!$('enchantModal').hidden && openEnchantSlot) openEnchantModal(openEnchantSlot);
   }
 }
 
