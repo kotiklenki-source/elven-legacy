@@ -229,6 +229,27 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE user_tower_state ADD COLUMN {col_name} {col_ddl}")
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS user_runes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                rune_type TEXT NOT NULL,
+                rarity TEXT NOT NULL DEFAULT 'common',
+                level INTEGER NOT NULL DEFAULT 1,
+                socket_index INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_user_runes_user ON user_runes(user_id)")
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_runes_socket
+            ON user_runes(user_id, socket_index) WHERE socket_index IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS lord_talents (
                 user_id INTEGER PRIMARY KEY,
                 talents_json TEXT NOT NULL DEFAULT '{}',
@@ -476,26 +497,29 @@ def equip_polish_cost(enh: int) -> tuple[int, int]:
     return gold, ingots
 
 
-def roll_equip_bonus(rarity: int, enh: int) -> tuple[str, float]:
-    btype = random.choice(["hp", "atk", "armor", "crit"])
-    mult = EQUIP_RARITIES[rarity]["mult"] * (1 + enh * 0.08)
+def calc_equip_bonus_value(btype: str, rarity: int, enh: int, tier_idx: int, polish_pct: int, jitter: float = 1.0) -> float:
+    """Честный расчёт доп. стата строго от качества (60–100%), ранга, заточки и тира."""
+    q_mult = max(0.60, min(1.0, float(polish_pct) / 100.0))
+    rar_mult = EQUIP_RARITIES.get(rarity, EQUIP_RARITIES[1])["mult"]
+    enh_mult = 1.0 + max(0, int(enh)) * 0.08
+    tier_mult = 1.0 + max(0, int(tier_idx)) * 0.25
     if btype == "hp":
-        val = float(round(random.randint(18, 42) * mult))
-    elif btype == "atk":
-        val = float(round(random.randint(3, 8) * mult))
-    elif btype == "armor":
-        val = float(round(random.randint(2, 5) * mult))
-    else:
-        val = round(random.uniform(0.5, 1.6) * (1 + (rarity - 1) * 0.25 + enh * 0.04), 1)
-    return btype, val
+        return float(max(10, int(round(36.0 * q_mult * rar_mult * enh_mult * tier_mult * jitter))))
+    if btype == "atk":
+        return float(max(2, int(round(6.5 * q_mult * rar_mult * enh_mult * tier_mult * jitter))))
+    if btype == "armor":
+        return float(max(2, int(round(4.5 * q_mult * rar_mult * enh_mult * tier_mult * jitter))))
+    # crit %
+    crit_mult = 1.0 + (max(1, int(rarity)) - 1) * 0.25 + max(0, int(enh)) * 0.04
+    crit_tier = 1.0 + max(0, int(tier_idx)) * 0.08
+    return round(max(0.4, 1.35 * q_mult * crit_mult * crit_tier * jitter), 1)
 
 
-def roll_equip_bonus_tiered(rarity: int, enh: int, tier_idx: int) -> tuple[str, float]:
-    btype, val = roll_equip_bonus(rarity, enh)
-    if btype != "crit":
-        val = float(round(val * (1.0 + tier_idx * 0.25)))
-    else:
-        val = round(val * (1.0 + tier_idx * 0.08), 1)
+def roll_equip_bonus_tiered(rarity: int, enh: int, tier_idx: int, polish_pct: int = 80) -> tuple[str, float]:
+    btype = random.choice(["hp", "atk", "armor", "crit"])
+    # Небольшой контролируемый разброс ±4% вокруг точного коэффициента качества
+    jitter = random.uniform(0.96, 1.04)
+    val = calc_equip_bonus_value(btype, rarity, enh, tier_idx, polish_pct, jitter)
     return btype, val
 
 
@@ -517,7 +541,13 @@ def ensure_user_equipment(conn: sqlite3.Connection, user_id: int) -> None:
             )
 
 
-def serialize_equip_item(row: sqlite3.Row) -> dict[str, Any]:
+def calc_equip_main_val(slot: dict[str, Any], enh: int, tier_idx: int, rar_mult: float, polish_pct: int) -> float:
+    t_mult = equip_tier_mult(tier_idx)
+    raw = (slot["base"] + enh * slot["per"]) * t_mult * rar_mult * (polish_pct / 100.0)
+    return round(raw, 1) if slot["stat"] == "crit" else int(round(raw))
+
+
+def serialize_equip_item(row: sqlite3.Row, base_lord_stats: Optional[dict[str, float]] = None) -> dict[str, Any]:
     slot = EQUIP_SLOT_MAP[row["slot_key"]]
     rar = EQUIP_RARITIES.get(row["rarity"], EQUIP_RARITIES[1])
     enh = int(row["enhance_level"])
@@ -525,20 +555,56 @@ def serialize_equip_item(row: sqlite3.Row) -> dict[str, Any]:
     tier_idx = int(row["tier_index"] or 0)
     req_lvl = int(row["req_level"] or 1)
     t_info = EQUIP_TIER_BY_IDX.get(tier_idx, EQUIP_TIERS[0])
-    t_mult = equip_tier_mult(tier_idx)
-    raw_base = (slot["base"] + enh * slot["per"]) * t_mult * rar["mult"] * (polish / 100.0)
-    main_val = round(raw_base, 1) if slot["stat"] == "crit" else int(round(raw_base))
+    main_val = calc_equip_main_val(slot, enh, tier_idx, rar["mult"], polish)
     btype = row["bonus_stat_type"]
     bval = round(float(row["bonus_stat_val"]), 1) if btype == "crit" else int(round(float(row["bonus_stat_val"])))
 
     pending = None
     if row["pending_polish_pct"] is not None:
+        ppol = int(row["pending_polish_pct"])
+        pmain_val = calc_equip_main_val(slot, enh, tier_idx, rar["mult"], ppol)
         pbtype = row["pending_bonus_type"] or "hp"
         pbval = round(float(row["pending_bonus_val"] or 0), 1) if pbtype == "crit" else int(round(float(row["pending_bonus_val"] or 0)))
+
+        # Точная дельта Силы Лорда с учётом изменения базы И доп. стата
+        cur_lp = 0
+        pend_lp = 0
+        if base_lord_stats is not None:
+            def _apply_delta(stats: dict[str, float], st_type: str, st_val: float, sign: float) -> None:
+                if st_type == "crit":
+                    stats["crit"] = max(0.0, stats["crit"] + sign * (float(st_val) / 100.0))
+                elif st_type in stats:
+                    stats[st_type] = max(0.0, stats[st_type] + sign * float(st_val))
+
+            cur_s = dict(base_lord_stats)
+            pend_s = dict(base_lord_stats)
+            _apply_delta(pend_s, slot["stat"], main_val, -1.0)
+            _apply_delta(pend_s, btype, bval, -1.0)
+            _apply_delta(pend_s, slot["stat"], pmain_val, 1.0)
+            _apply_delta(pend_s, pbtype, pbval, 1.0)
+            cur_lp = calc_lord_power_from_stats(cur_s)
+            pend_lp = calc_lord_power_from_stats(pend_s)
+            power_delta = pend_lp - cur_lp
+        else:
+            # Fallback delta if base_lord_stats not provided
+            def _slot_pow(mt: str, mv: float, bt: str, bv: float) -> int:
+                hp = (mv if mt == "hp" else 0) + (bv if bt == "hp" else 0)
+                atk = (mv if mt == "atk" else 0) + (bv if bt == "atk" else 0)
+                arm = (mv if mt == "armor" else 0) + (bv if bt == "armor" else 0)
+                cr = ((mv if mt == "crit" else 0) + (bv if bt == "crit" else 0)) / 100.0
+                return int(round(hp * 0.25 + atk * 3.0 + arm * 2.0 + cr * 40.0))
+
+            power_delta = _slot_pow(slot["stat"], pmain_val, pbtype, pbval) - _slot_pow(slot["stat"], main_val, btype, bval)
+
         pending = {
-            "polish_pct": int(row["pending_polish_pct"]),
+            "polish_pct": ppol,
+            "main_stat_type": slot["stat"],
+            "main_stat_val": pmain_val,
             "bonus_stat_type": pbtype,
             "bonus_stat_val": pbval,
+            "power_delta": int(power_delta),
+            "current_lord_power": int(cur_lp),
+            "pending_lord_power": int(pend_lp),
         }
 
     next_gold, next_ore = equip_enhance_cost(enh) if enh < EQUIP_MAX_ENHANCE else (0, 0)
@@ -569,13 +635,31 @@ def serialize_equip_item(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def get_user_equipment_payload(conn: sqlite3.Connection, user_id: int) -> dict[str, Any]:
+def calc_lord_power_from_stats(stats: dict[str, float]) -> int:
+    return int(
+        round(
+            float(stats.get("hp", 0.0)) * 0.25
+            + float(stats.get("atk", 0.0)) * 3.0
+            + float(stats.get("armor", 0.0)) * 2.0
+            + min(1.5, max(0.0, float(stats.get("crit", 0.0)))) * 40.0
+        )
+    )
+
+
+def get_user_equipment_payload(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: Optional[dict[str, Any]] = None,
+    fallback_lord_lvl: int = 1,
+) -> dict[str, Any]:
     ensure_user_equipment(conn, user_id)
     rows = conn.execute("SELECT * FROM lord_equipment WHERE user_id = ?", (user_id,)).fetchall()
     by_key = {r["slot_key"]: r for r in rows}
-    items = [serialize_equip_item(by_key[s["key"]]) for s in EQUIP_SLOTS if s["key"] in by_key]
+
+    # First pass for totals & sets
+    raw_items = [serialize_equip_item(by_key[s["key"]]) for s in EQUIP_SLOTS if s["key"] in by_key]
     totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
-    for it in items:
+    for it in raw_items:
         mt, mv = it["main_stat_type"], it["main_stat_val"]
         if mt == "crit":
             totals["crit_pct"] = round(totals["crit_pct"] + float(mv), 1)
@@ -587,7 +671,7 @@ def get_user_equipment_payload(conn: sqlite3.Connection, user_id: int) -> dict[s
         elif bt in totals:
             totals[bt] += int(bv)
     set_counts = {s["key"]: 0 for s in EQUIP_SETS}
-    for it in items:
+    for it in raw_items:
         sk = it.get("set_key") or "scout"
         if sk in set_counts:
             set_counts[sk] += 1
@@ -613,11 +697,32 @@ def get_user_equipment_payload(conn: sqlite3.Connection, user_id: int) -> dict[s
             "thresholds": th_list,
         })
 
+    # Compute full unified Lord stats (with runes & talents) to produce exact power_delta for any pending polish
+    base_lord_stats = None
+    lord_power_val = 0
+    if save_obj is None:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user_id,)).fetchone()
+        if urow:
+            save_obj = json.loads(urow["save_json"]) if urow["save_json"] else {}
+            fallback_lord_lvl = int(urow["lord_level"] or 1)
+    if save_obj is not None:
+        base_lord_stats = compute_lord_stats(conn, user_id, save_obj, fallback_lord_lvl, equip_totals_override=totals)
+        lord_power_val = calc_lord_power_from_stats(base_lord_stats)
+        items = [serialize_equip_item(by_key[s["key"]], base_lord_stats) for s in EQUIP_SLOTS if s["key"] in by_key]
+    else:
+        items = raw_items
+
     shop_tiers = [
         {**t, "mult": round(equip_tier_mult(t["tier_index"]), 2), "cost": equip_shop_cost(t["tier_index"])}
         for t in EQUIP_TIERS
     ]
-    return {"items": items, "totals": totals, "sets": sets_payload, "shop_tiers": shop_tiers}
+    return {
+        "items": items,
+        "totals": totals,
+        "sets": sets_payload,
+        "shop_tiers": shop_tiers,
+        "lord_power": lord_power_val,
+    }
 
 
 # ============ ПАТРУЛИРОВАНИЕ (Выбор локации -> длительность -> таймер -> сбор) ============
@@ -1451,6 +1556,7 @@ async def login(payload: LoginPayload):
         mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
         tower_payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
+        runes_payload = get_user_runes_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
 
     return {
@@ -1465,6 +1571,7 @@ async def login(payload: LoginPayload):
         "mines": mines_payload,
         "talents": talents_payload,
         "tower": tower_payload,
+        "runes": runes_payload,
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
@@ -1487,6 +1594,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         mines_payload = get_mines_payload(conn, user["id"], save_obj, user["lord_level"])
         talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, user["lord_level"])
         tower_payload = get_tower_state_payload(conn, user["id"], save_obj, user["lord_level"])
+        runes_payload = get_user_runes_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
     return {
         "user_id": user["id"],
@@ -1499,6 +1607,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "mines": mines_payload,
         "talents": talents_payload,
         "tower": tower_payload,
+        "runes": runes_payload,
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
@@ -1776,8 +1885,9 @@ async def polish_equipment(payload: EquipSlotPayload, user: sqlite3.Row = Depend
 
         save_obj["gold"] = cur_gold - cost_gold
         save_obj["ingots"] = cur_ingots - cost_ingots
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
         pend_pct = random.randint(60, 100)
-        pend_btype, pend_bval = roll_equip_bonus_tiered(rar, enh, int(row["tier_index"] or 0))
+        pend_btype, pend_bval = roll_equip_bonus_tiered(rar, enh, int(row["tier_index"] or 0), pend_pct)
 
         conn.execute(
             """
@@ -1791,7 +1901,7 @@ async def polish_equipment(payload: EquipSlotPayload, user: sqlite3.Row = Depend
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
             (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
         )
-        eq_payload = get_user_equipment_payload(conn, user["id"])
+        eq_payload = get_user_equipment_payload(conn, user["id"], save_obj, user["lord_level"])
         conn.commit()
 
     item = next((x for x in eq_payload["items"] if x["slot_key"] == payload.slot_key), None)
@@ -1801,6 +1911,7 @@ async def polish_equipment(payload: EquipSlotPayload, user: sqlite3.Row = Depend
         **eq_payload,
         "gold": save_obj["gold"],
         "ingots": save_obj["ingots"],
+        "_rev": save_obj["_rev"],
         "server_time_ms": now_ms,
     }
 
@@ -1884,8 +1995,8 @@ async def buy_equipment_tier(payload: EquipShopBuyPayload, user: sqlite3.Row = D
 
         slot = EQUIP_SLOT_MAP[payload.slot_key]
         new_name = equip_item_name(slot, tier_idx)
-        btype, bval = slot["def_bonus"]
-        scaled_bval = float(round(bval * (1.0 + tier_idx * 0.25), 1)) if btype == "crit" else float(round(bval * (1.0 + tier_idx * 0.25)))
+        btype, _ = slot["def_bonus"]
+        scaled_bval = calc_equip_bonus_value(btype, int(row["rarity"]), int(row["enhance_level"]), tier_idx, 60)
 
         # Сохраняем enhance_level и rarity; сбрасываем шлифовку на 60% и pending
         conn.execute(
@@ -2626,6 +2737,63 @@ def _fighter_power(f: dict[str, Any]) -> int:
     return int(round(f["max_hp"] * 0.25 + f["atk"] * 3 + f["armor"] * 2 + min(1.5, f["crit"]) * 40))
 
 
+def compute_lord_stats(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: dict[str, Any],
+    fallback_lord_lvl: int = 1,
+    equip_totals_override: Optional[dict[str, Any]] = None,
+    rune_totals_override: Optional[dict[str, Any]] = None,
+) -> dict[str, float]:
+    """Единая формула итоговых статов Лорда: база + тренировка + 14 слотов + сеты + надетые руны + таланты."""
+    p = save_obj.get("player") or {}
+    lord_lvl = max(1, int(p.get("level") or fallback_lord_lvl or 1))
+    tr = save_obj.get("training") or {}
+    tr_hp = int(tr.get("hp") or 0)
+    tr_atk = int(tr.get("atk") or 0)
+    tr_arm = int(tr.get("armor") or 0)
+    tr_crit = int(tr.get("crit") or 0)
+
+    if equip_totals_override is not None:
+        eq = equip_totals_override
+    else:
+        eq = get_user_equipment_payload(conn, user_id, save_obj, lord_lvl).get("totals") or {}
+
+    if rune_totals_override is not None:
+        rn = rune_totals_override
+    else:
+        rn = get_user_runes_totals(conn, user_id)
+
+    tal_payload = get_lord_talents_payload(conn, user_id, save_obj, lord_lvl)
+    tb = tal_payload.get("bonuses") or {}
+
+    hp = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0) + float(rn.get("hp") or 0)
+    atk = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0) + float(rn.get("atk") or 0)
+    armor = (
+        16
+        + (lord_lvl - 1) * 3
+        + _eff_levels(tr_arm) * 5
+        + float(eq.get("armor") or 0)
+        + float(rn.get("armor") or 0)
+        + float(tb.get("armor_lord") or 0)
+    )
+    crit = (
+        0.08
+        + tr_crit * 0.002
+        + (float(eq.get("crit_pct") or 0) + float(rn.get("crit_pct") or 0)) / 100.0
+    )
+    return {
+        "lord_lvl": lord_lvl,
+        "hp": float(hp),
+        "atk": float(atk),
+        "armor": float(armor),
+        "crit": float(crit),
+        "crit_dmg_extra": _eff_levels(tr_crit) * 0.01 + float(tb.get("crit_dmg_lord") or 0),
+        "armor_pen": float(tb.get("armor_pen_lord") or 0),
+        "resilience": float(tb.get("resilience_lord") or 0),
+    }
+
+
 def build_player_tower_team(
     conn: sqlite3.Connection,
     user_id: int,
@@ -2640,28 +2808,22 @@ def build_player_tower_team(
     tr_arm = int(tr.get("armor") or 0)
     tr_crit = int(tr.get("crit") or 0)
 
-    eq_payload = get_user_equipment_payload(conn, user_id)
-    eq = eq_payload.get("totals") or {}
     tal_payload = get_lord_talents_payload(conn, user_id, save_obj, lord_lvl)
     tb = tal_payload.get("bonuses") or {}
+    ls = compute_lord_stats(conn, user_id, save_obj, lord_lvl)
 
     prof = save_obj.get("profile") or {}
     lord_name = (prof.get("lord_name") or "").strip() or "Эльфийский Лорд"
-    # Build Lord fighter identically to buildLord() in game.js
-    lord_hp = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0)
-    lord_atk = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0)
-    lord_arm = 16 + (lord_lvl - 1) * 3 + _eff_levels(tr_arm) * 5 + float(eq.get("armor") or 0) + float(tb.get("armor_lord") or 0)
-    lord_crit = 0.08 + tr_crit * 0.002 + float(eq.get("crit_pct") or 0) / 100.0
     lord_fx = {
         "regen": 0.03,
-        "critDmg": _eff_levels(tr_crit) * 0.01 + float(tb.get("crit_dmg_lord") or 0),
-        "armorPen": float(tb.get("armor_pen_lord") or 0),
-        "resilience": float(tb.get("resilience_lord") or 0),
+        "critDmg": ls["crit_dmg_extra"],
+        "armorPen": ls["armor_pen"],
+        "resilience": ls["resilience"],
     }
     team = [
         _make_server_fighter(
             "player_lord", lord_name, "archers", "common",
-            lord_hp, lord_atk, lord_arm, lord_crit, lord_fx, "a", "front",
+            ls["hp"], ls["atk"], ls["armor"], ls["crit"], lord_fx, "a", "front",
             file="archers_t7_eternal_hunt_lord", rarity_rank=5,
         )
     ]
@@ -3242,6 +3404,375 @@ async def api_tower_leaderboard(user: sqlite3.Row = Depends(get_current_user)):
             "is_me": int(r["user_id"]) == int(user["id"]),
         })
     return {"ok": True, "entries": board, "server_time_ms": utc_now_ms()}
+
+
+# ===================== СИСТЕМА РУН (6 ТИПОВ, 6 ГНЁЗД) =====================
+
+RUNE_MAX_LEVEL = 10
+RUNE_CRAFT_SHARDS_COST = 10
+RUNE_SOCKET_UNLOCK_LVLS = [10, 15, 20, 25, 30, 35]
+
+RUNE_RARITIES = {
+    "common":    {"key": "common",    "name": "Обычная",     "color": "#94a3b8", "mult": 1.00, "weight": 55, "rank": 1, "base_dismantle": 4},
+    "rare":      {"key": "rare",      "name": "Редкая",      "color": "#2dd4bf", "mult": 1.45, "weight": 28, "rank": 2, "base_dismantle": 6},
+    "epic":      {"key": "epic",      "name": "Эпическая",   "color": "#c084fc", "mult": 2.05, "weight": 13, "rank": 3, "base_dismantle": 9},
+    "legendary": {"key": "legendary", "name": "Легендарная", "color": "#facc15", "mult": 2.90, "weight": 4,  "rank": 4, "base_dismantle": 14},
+}
+RUNE_RARITY_ORDER = ["common", "rare", "epic", "legendary"]
+
+# 6 типов рун строго по статам боевого движка Лорда (hp, atk, armor, crit_pct)
+RUNE_TYPES = {
+    "fury":     {"key": "fury",     "name": "Руна Ярости",    "short": "Ярость",    "base": {"atk": 22}},
+    "titan":    {"key": "titan",    "name": "Руна Титана",    "short": "Титан",     "base": {"hp": 190}},
+    "bastion":  {"key": "bastion",  "name": "Руна Бастиона",  "short": "Бастион",   "base": {"armor": 16}},
+    "falcon":   {"key": "falcon",   "name": "Руна Сокола",    "short": "Сокол",     "base": {"crit_pct": 2.5}},
+    "might":    {"key": "might",    "name": "Руна Мощи",      "short": "Мощь",      "base": {"atk": 13, "hp": 110}},
+    "guardian": {"key": "guardian", "name": "Руна Стойкости", "short": "Стойкость", "base": {"hp": 115, "armor": 10}},
+}
+RUNE_TYPE_ORDER = ["fury", "titan", "bastion", "falcon", "might", "guardian"]
+
+
+class RuneCraftPayload(BaseModel):
+    count: int = 1
+
+
+class RuneEquipPayload(BaseModel):
+    rune_id: int
+    socket_index: int
+
+
+class RuneUnequipPayload(BaseModel):
+    socket_index: int
+
+
+class RuneIdPayload(BaseModel):
+    rune_id: int
+
+
+def rune_upgrade_cost(cur_lvl: int) -> dict[str, int]:
+    lvl = max(1, int(cur_lvl))
+    if lvl >= RUNE_MAX_LEVEL:
+        return {"shards": 0, "gold": 0}
+    return {"shards": 6 + lvl * 4, "gold": 400 + lvl * 350}
+
+
+def rune_dismantle_shards(rarity: str, level: int) -> int:
+    rar = RUNE_RARITIES.get(rarity, RUNE_RARITIES["common"])
+    invested = sum(rune_upgrade_cost(lv)["shards"] for lv in range(1, max(1, int(level))))
+    return int(rar["base_dismantle"] + round(invested * 0.45))
+
+
+def calc_rune_stats(rune_type: str, rarity: str, level: int) -> dict[str, float]:
+    rt = RUNE_TYPES.get(rune_type, RUNE_TYPES["fury"])
+    rar = RUNE_RARITIES.get(rarity, RUNE_RARITIES["common"])
+    lvl_mult = 1.0 + (max(1, int(level)) - 1) * 0.22
+    m = rar["mult"] * lvl_mult
+    out = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+    for k, v in rt["base"].items():
+        if k == "crit_pct":
+            out["crit_pct"] = round(float(v) * m, 1)
+        else:
+            out[k] = int(round(float(v) * m))
+    return out
+
+
+def serialize_rune(row: sqlite3.Row) -> dict[str, Any]:
+    rtype = str(row["rune_type"])
+    rarity = str(row["rarity"])
+    lvl = max(1, min(RUNE_MAX_LEVEL, int(row["level"] or 1)))
+    rt = RUNE_TYPES.get(rtype, RUNE_TYPES["fury"])
+    rar = RUNE_RARITIES.get(rarity, RUNE_RARITIES["common"])
+    stats = calc_rune_stats(rtype, rarity, lvl)
+    next_stats = calc_rune_stats(rtype, rarity, lvl + 1) if lvl < RUNE_MAX_LEVEL else None
+    stat_power = int(round(stats["hp"] * 0.25 + stats["atk"] * 3.0 + stats["armor"] * 2.0 + (stats["crit_pct"] / 100.0) * 40.0))
+    return {
+        "id": int(row["id"]),
+        "rune_type": rtype,
+        "name": rt["name"],
+        "short": rt["short"],
+        "rarity": rarity,
+        "rarity_name": rar["name"],
+        "rarity_color": rar["color"],
+        "rarity_rank": rar["rank"],
+        "level": lvl,
+        "max_level": RUNE_MAX_LEVEL,
+        "socket_index": int(row["socket_index"]) if row["socket_index"] is not None else None,
+        "stats": stats,
+        "next_stats": next_stats,
+        "power": stat_power,
+        "upgrade_cost": rune_upgrade_cost(lvl),
+        "dismantle_shards": rune_dismantle_shards(rarity, lvl),
+    }
+
+
+def get_user_runes_totals(conn: sqlite3.Connection, user_id: int) -> dict[str, float]:
+    rows = conn.execute(
+        "SELECT rune_type, rarity, level FROM user_runes WHERE user_id = ? AND socket_index IS NOT NULL",
+        (user_id,),
+    ).fetchall()
+    totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+    for r in rows:
+        st = calc_rune_stats(r["rune_type"], r["rarity"], int(r["level"] or 1))
+        totals["hp"] += int(st["hp"])
+        totals["atk"] += int(st["atk"])
+        totals["armor"] += int(st["armor"])
+        totals["crit_pct"] = round(totals["crit_pct"] + float(st["crit_pct"]), 1)
+    return totals
+
+
+def _update_user_lord_total_power(conn: sqlite3.Connection, user_id: int, save_obj: dict[str, Any], fallback_lord_lvl: int = 1) -> int:
+    team = build_player_tower_team(conn, user_id, save_obj, fallback_lord_lvl)
+    total_pow = sum(_fighter_power(x) for x in team)
+    conn.execute("UPDATE users SET total_power = ? WHERE id = ?", (total_pow, user_id))
+    return total_pow
+
+
+def get_user_runes_payload(
+    conn: sqlite3.Connection,
+    user_id: int,
+    save_obj: Optional[dict[str, Any]] = None,
+    fallback_lord_lvl: int = 1,
+) -> dict[str, Any]:
+    trow = ensure_tower_state(conn, user_id)
+    if save_obj is None:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user_id,)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        fallback_lord_lvl = int(urow["lord_level"] or 1) if urow else 1
+    lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or fallback_lord_lvl or 1))
+
+    rows = conn.execute("SELECT * FROM user_runes WHERE user_id = ? ORDER BY id DESC", (user_id,)).fetchall()
+    all_runes = [serialize_rune(r) for r in rows]
+    by_socket = {r["socket_index"]: r for r in all_runes if r["socket_index"] is not None}
+    inventory = sorted(
+        [r for r in all_runes if r["socket_index"] is None],
+        key=lambda x: (-x["rarity_rank"], -x["level"], -x["power"], -x["id"]),
+    )
+
+    sockets = []
+    for idx, req_lvl in enumerate(RUNE_SOCKET_UNLOCK_LVLS, start=1):
+        sockets.append({
+            "socket_index": idx,
+            "unlock_level": req_lvl,
+            "unlocked": lord_lvl >= req_lvl,
+            "rune": by_socket.get(idx),
+        })
+
+    totals = get_user_runes_totals(conn, user_id)
+    ls_with = compute_lord_stats(conn, user_id, save_obj, lord_lvl, rune_totals_override=totals)
+    ls_without = compute_lord_stats(conn, user_id, save_obj, lord_lvl, rune_totals_override={"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0})
+    lord_pow_with = calc_lord_power_from_stats(ls_with)
+    lord_pow_without = calc_lord_power_from_stats(ls_without)
+
+    return {
+        "rune_shards": int(trow["rune_shards"] or 0),
+        "gold": int(save_obj.get("gold") or 0),
+        "lord_level": lord_lvl,
+        "lord_power": lord_pow_with,
+        "runes_power_bonus": max(0, lord_pow_with - lord_pow_without),
+        "totals": totals,
+        "sockets": sockets,
+        "inventory": inventory,
+        "config": {
+            "craft_cost_1": RUNE_CRAFT_SHARDS_COST,
+            "craft_cost_5": RUNE_CRAFT_SHARDS_COST * 5,
+            "max_level": RUNE_MAX_LEVEL,
+            "socket_unlock_levels": RUNE_SOCKET_UNLOCK_LVLS,
+        },
+        "server_time_ms": utc_now_ms(),
+    }
+
+
+def _roll_rune_rarity() -> str:
+    weights = [RUNE_RARITIES[k]["weight"] for k in RUNE_RARITY_ORDER]
+    return random.choices(RUNE_RARITY_ORDER, weights=weights, k=1)[0]
+
+
+@app.get("/api/runes/state")
+async def api_runes_state(user: sqlite3.Row = Depends(get_current_user)):
+    save_obj = json.loads(user["save_json"]) if user["save_json"] else {}
+    with get_db() as conn:
+        payload = get_user_runes_payload(conn, user["id"], save_obj, user["lord_level"])
+        conn.commit()
+    return payload
+
+
+@app.post("/api/runes/craft")
+async def api_runes_craft(payload: RuneCraftPayload, user: sqlite3.Row = Depends(get_current_user)):
+    cnt = 5 if int(payload.count or 1) == 5 else 1
+    cost_shards = RUNE_CRAFT_SHARDS_COST * cnt
+    now_iso = utc_now_iso()
+
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        trow = ensure_tower_state(conn, user["id"])
+        cur_shards = int(trow["rune_shards"] or 0)
+        if cur_shards < cost_shards:
+            raise HTTPException(status_code=400, detail=f"Недостаточно Рунных осколков (нужно {cost_shards})")
+
+        conn.execute(
+            "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
+            (cur_shards - cost_shards, user["id"]),
+        )
+        crafted_ids = []
+        for _ in range(cnt):
+            rtype = random.choice(RUNE_TYPE_ORDER)
+            rar = _roll_rune_rarity()
+            cur = conn.execute(
+                "INSERT INTO user_runes (user_id, rune_type, rarity, level, socket_index, created_at) VALUES (?, ?, ?, 1, NULL, ?)",
+                (user["id"], rtype, rar, now_iso),
+            )
+            crafted_ids.append(cur.lastrowid)
+
+        placeholders = ",".join("?" for _ in crafted_ids)
+        crows = conn.execute(f"SELECT * FROM user_runes WHERE id IN ({placeholders})", crafted_ids).fetchall()
+        crafted = [serialize_rune(r) for r in crows]
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, urow["lord_level"] if urow else 1)
+        conn.commit()
+
+    return {"ok": True, "crafted": crafted, "state": new_state}
+
+
+@app.post("/api/runes/equip")
+async def api_runes_equip(payload: RuneEquipPayload, user: sqlite3.Row = Depends(get_current_user)):
+    sock = int(payload.socket_index)
+    if sock < 1 or sock > len(RUNE_SOCKET_UNLOCK_LVLS):
+        raise HTTPException(status_code=400, detail="Неверный номер рунического гнезда (1–6)")
+
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        req_lvl = RUNE_SOCKET_UNLOCK_LVLS[sock - 1]
+        if lord_lvl < req_lvl:
+            raise HTTPException(status_code=400, detail=f"Гнездо {sock} откроется на {req_lvl} уровне Лорда")
+
+        rune_row = conn.execute(
+            "SELECT * FROM user_runes WHERE id = ? AND user_id = ?", (payload.rune_id, user["id"])
+        ).fetchone()
+        if not rune_row:
+            raise HTTPException(status_code=404, detail="Руна не найдена")
+
+        # Освободить целевое гнездо (если там уже стоит руна) и текущее гнездо этой руны
+        conn.execute(
+            "UPDATE user_runes SET socket_index = NULL WHERE user_id = ? AND socket_index = ?",
+            (user["id"], sock),
+        )
+        conn.execute(
+            "UPDATE user_runes SET socket_index = ? WHERE id = ? AND user_id = ?",
+            (sock, payload.rune_id, user["id"]),
+        )
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+
+    return {"ok": True, "total_power": total_pow, "state": new_state}
+
+
+@app.post("/api/runes/unequip")
+async def api_runes_unequip(payload: RuneUnequipPayload, user: sqlite3.Row = Depends(get_current_user)):
+    sock = int(payload.socket_index)
+    if sock < 1 or sock > len(RUNE_SOCKET_UNLOCK_LVLS):
+        raise HTTPException(status_code=400, detail="Неверный номер рунического гнезда")
+
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        cur = conn.execute(
+            "UPDATE user_runes SET socket_index = NULL WHERE user_id = ? AND socket_index = ?",
+            (user["id"], sock),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=400, detail="В этом гнезде нет руны")
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+
+    return {"ok": True, "total_power": total_pow, "state": new_state}
+
+
+@app.post("/api/runes/upgrade")
+async def api_runes_upgrade(payload: RuneIdPayload, user: sqlite3.Row = Depends(get_current_user)):
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        trow = ensure_tower_state(conn, user["id"])
+        rune_row = conn.execute(
+            "SELECT * FROM user_runes WHERE id = ? AND user_id = ?", (payload.rune_id, user["id"])
+        ).fetchone()
+        if not rune_row:
+            raise HTTPException(status_code=404, detail="Руна не найдена")
+
+        cur_lvl = int(rune_row["level"] or 1)
+        if cur_lvl >= RUNE_MAX_LEVEL:
+            raise HTTPException(status_code=400, detail=f"Руна уже на максимальном уровне ({RUNE_MAX_LEVEL})")
+
+        cost = rune_upgrade_cost(cur_lvl)
+        cur_shards = int(trow["rune_shards"] or 0)
+        cur_gold = int(save_obj.get("gold") or 0)
+        if cur_shards < cost["shards"]:
+            raise HTTPException(status_code=400, detail=f"Недостаточно Рунных осколков (нужно {cost['shards']})")
+        if cur_gold < cost["gold"]:
+            raise HTTPException(status_code=400, detail=f"Недостаточно золота (нужно {cost['gold']})")
+
+        conn.execute(
+            "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
+            (cur_shards - cost["shards"], user["id"]),
+        )
+        conn.execute(
+            "UPDATE user_runes SET level = ? WHERE id = ? AND user_id = ?",
+            (cur_lvl + 1, payload.rune_id, user["id"]),
+        )
+        save_obj["gold"] = cur_gold - cost["gold"]
+        save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
+        conn.execute(
+            "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+        )
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj, lord_lvl)
+        updated_row = conn.execute("SELECT * FROM user_runes WHERE id = ?", (payload.rune_id,)).fetchone()
+        updated_rune = serialize_rune(updated_row)
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+
+    return {
+        "ok": True,
+        "rune": updated_rune,
+        "gold": save_obj["gold"],
+        "_rev": save_obj["_rev"],
+        "total_power": total_pow,
+        "state": new_state,
+    }
+
+
+@app.post("/api/runes/dismantle")
+async def api_runes_dismantle(payload: RuneIdPayload, user: sqlite3.Row = Depends(get_current_user)):
+    with get_db() as conn:
+        urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(urow["save_json"]) if (urow and urow["save_json"]) else {}
+        lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
+        trow = ensure_tower_state(conn, user["id"])
+        rune_row = conn.execute(
+            "SELECT * FROM user_runes WHERE id = ? AND user_id = ?", (payload.rune_id, user["id"])
+        ).fetchone()
+        if not rune_row:
+            raise HTTPException(status_code=404, detail="Руна не найдена")
+        if rune_row["socket_index"] is not None:
+            raise HTTPException(status_code=400, detail="Сначала снимите руну из гнезда, чтобы разобрать её")
+
+        refund = rune_dismantle_shards(rune_row["rarity"], int(rune_row["level"] or 1))
+        conn.execute("DELETE FROM user_runes WHERE id = ? AND user_id = ?", (payload.rune_id, user["id"]))
+        conn.execute(
+            "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
+            (int(trow["rune_shards"] or 0) + refund, user["id"]),
+        )
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
+        conn.commit()
+
+    return {"ok": True, "refund_shards": refund, "state": new_state}
 
 
 if __name__ == "__main__":

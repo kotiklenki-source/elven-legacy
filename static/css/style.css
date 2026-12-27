@@ -489,3 +489,34 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .dmg-pop { position: absolute; top: 3px; right: 5px; font-size: .72rem; font-weight: 900; color: #fca5a5; text-shadow: 0 1px 4px #000; pointer-events: none; z-index: 4; background: rgba(9,11,16,.78); padding: 1px 5px; border-radius: 6px; border: 1px solid rgba(248,113,113,.45); }
 .dmg-pop.crit { color: #fde047; border-color: rgba(250,204,21,.65); font-size: .75rem; }
 .tower-modal-close { background: #1e293b; color: #f1f5f9; border: 1px solid #475569; }
+
+/* ===== Снаряжение 2.0 (Шлифовка + дельта силы) и Руны (#hero) ===== */
+.sub-tabs.four { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.sub-tabs.four .sub-tab { padding: 7px 3px; font-size: .68rem; gap: 3px; justify-content: center; }
+.sub-tabs.four .sub-tab .game-icon.sm { width: 15px; height: 15px; }
+.equip-cmp-box.better { border-color: rgba(34,197,94,.7) !important; background: linear-gradient(135deg, rgba(16,185,129,.12), #0a0e16 70%); }
+.pow-delta { display: inline-flex; align-items: center; gap: 3px; font-size: .74rem; font-weight: 800; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.pow-delta.pos { color: #4ade80; background: rgba(34,197,94,.16); border: 1px solid rgba(34,197,94,.45); }
+.pow-delta.neg { color: #fca5a5; background: rgba(239,68,68,.16); border: 1px solid rgba(239,68,68,.45); }
+.pow-delta.zero { color: #94a3b8; background: rgba(148,163,184,.14); border: 1px solid rgba(148,163,184,.35); }
+.rune-sockets-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px; }
+.rune-socket { position: relative; background: #0a0e17; border: 1.5px solid var(--border); border-radius: 11px; padding: 8px 6px; min-height: 86px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; color: var(--text); text-align: center; min-width: 0; transition: border-color .15s, transform .1s; }
+.rune-socket:active { transform: scale(.97); }
+.rune-socket.locked { opacity: .62; border-style: dashed; }
+.rune-socket.filled { background: linear-gradient(180deg, rgba(16,185,129,.08), #0a0e17 70%); }
+.rune-socket-lvl { position: absolute; top: 3px; right: 4px; font-size: .58rem; font-weight: 800; background: rgba(9,11,16,.88); color: #fde047; padding: 0 4px; border-radius: 4px; }
+.rune-socket-num { position: absolute; top: 3px; left: 5px; font-size: .56rem; color: var(--muted); font-weight: 700; }
+.rune-socket-name { font-size: .68rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.rune-socket-stat { font-size: .62rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.rune-svg { width: 30px; height: 30px; display: block; flex-shrink: 0; }
+.rune-svg.lg { width: 42px; height: 42px; }
+.rune-craft-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 6px; }
+.rune-inv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.rune-inv-card { background: #0a0e17; border: 1.5px solid var(--border); border-radius: 10px; padding: 8px; display: flex; align-items: center; gap: 7px; cursor: pointer; text-align: left; color: var(--text); min-width: 0; }
+.rune-inv-card:active { transform: scale(.98); }
+.rune-inv-card b { display: block; font-size: .74rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rune-inv-card small { display: block; font-size: .64rem; color: #cbd5e1; line-height: 1.25; }
+.rune-socket-picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 7px 0; }
+.rune-socket-pick { background: #0c111b; border: 1px solid var(--border); border-radius: 8px; padding: 5px 4px; font-size: .66rem; color: var(--text); cursor: pointer; text-align: center; }
+.rune-socket-pick.active { border-color: #10b981; background: rgba(16,185,129,.16); color: #6ee7b7; font-weight: 800; }
+.rune-socket-pick:disabled { opacity: .42; cursor: not-allowed; }
