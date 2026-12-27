@@ -647,13 +647,16 @@ function strike(f, t, B, second) {
   }
   d *= 100 / (100 + t.armor * (1 - f.armorPen));
   d *= (1 - t.dmgReduce);
-  if (f.side === 'e' && t.uid === 'lord' && B.stoneSkin > 0) {
+  if (f.side === 'e' && (t.uid === 'lord' || t.unitId === 'lord') && B.stoneSkin > 0) {
     d *= 0.5;
     B.stoneSkin--;
     tags += ' <span style="color:#bae6fd">🪨Кам.кожа −50%</span>';
   }
   d = Math.max(1, Math.round(d));
   t.hp -= d;
+  if (B) {
+    B.lastFx = { attackerUid: f.uid, targetUid: t.uid, damage: d, isCrit: !!isCrit };
+  }
   if (second) {
     tags += ` <span class="inline-token">${gIcon('battle/double_strike.webp', 'sm')}${isCrit ? 'двойной крит' : 'двойной'}</span>`;
   } else if (isCrit) {
@@ -3363,11 +3366,16 @@ const AUTO_DELAY = 600, EVENT_DELAY = 130;
 
 function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin, replayFx) {
   const hp = Math.max(0, Math.round(f.hp)), dead = hp <= 0;
+  const isAtk = replayFx && f.uid && replayFx.attackerUid === f.uid;
+  const isHit = replayFx && f.uid && replayFx.targetUid === f.uid;
+  const fxCls = `${isAtk ? (ally ? 'atk-lunge' : 'atk-lunge enemy-lunge') : ''} ${isHit ? (replayFx.isCrit ? 'crit-hit' : 'hit-flash') : ''}`;
+  const dmgPop = isHit ? `<span class="dmg-pop ${replayFx.isCrit ? 'crit' : ''}">${replayFx.isCrit ? 'КРИТ ' : ''}−${fmt(replayFx.damage)}</span>` : '';
   if (isLordDuel) {
     const pct = clamp(hp / f.maxHp * 100, 0, 100);
     const buff = ally && stoneSkin > 0 ? `<div class="buff-tag">🪨 Каменная кожа −50%</div>` : '';
     const lordCls = ally ? `lord-ava lframe-${lordFrameObj().id}` : `rar-${f.rarityRank || 1}`;
-    return `<div class="fighter ${dead ? 'dead' : ''}" style="border-color:${f.color}88">
+    return `<div class="fighter ${dead ? 'dead' : ''} ${fxCls}" data-uid="${f.uid || ''}" style="border-color:${f.color}88">
+      ${dmgPop}
       <div class="mini ${lordCls}" style="${ally ? '' : 'border-color:' + f.color}">${img(f.file, f.element, f.cls)}</div>
       <div class="f-info">
         <div class="f-name" style="color:${f.color}" title="${f.name}">${f.isBoss ? `${bossIcon(f.element, 'sm')} ` : ''}${f.name}</div>
@@ -3383,10 +3391,6 @@ function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin, replayFx) {
       </div></div>`;
   }
   const rCls = ally && f.rarityRank ? `rar-${f.rarityRank}` : '';
-  const isAtk = replayFx && f.uid && replayFx.attackerUid === f.uid;
-  const isHit = replayFx && f.uid && replayFx.targetUid === f.uid;
-  const fxCls = `${isAtk ? (ally ? 'atk-lunge' : 'atk-lunge enemy-lunge') : ''} ${isHit ? (replayFx.isCrit ? 'crit-hit' : 'hit-flash') : ''}`;
-  const dmgPop = isHit ? `<span class="dmg-pop ${replayFx.isCrit ? 'crit' : ''}">${replayFx.isCrit ? 'КРИТ ' : ''}−${fmt(replayFx.damage)}</span>` : '';
   const noClick = replay && replay.mode === 'tower_replay';
   return `<div class="fighter ${dead ? 'dead' : ''} ${focused ? 'focus' : ''} ${fxCls}" data-uid="${f.uid || ''}" style="border-color:${f.color}66" ${!ally && !dead && !noClick ? `onclick="setFocus(${k})"` : ''}>
     ${dmgPop}
@@ -3425,14 +3429,14 @@ function logLine(html) {
 function startBattle(title, allies, waves, opts, onEnd) {
   if (replay) { clearTimeout(replay.tickTimer); clearTimeout(replay.autoTimer); }
   const mode = (opts && opts.mode) || 'squad';
-  allies.forEach(f => { f.side = 'a'; });
+  allies.forEach((f, idx) => { f.side = 'a'; f.uid = `a_${idx}_${f.uid || f.unitId || idx}`; });
+  waves.forEach((wv, wi) => wv.forEach((f, idx) => { f.side = 'e'; f.uid = `e_${wi}_${idx}_${f.uid || f.unitId || idx}`; }));
   const B = replay = {
     title, mode, allies, waves, w: 0, enemies: waves[0], focus: null,
     round: 0, waveRounds: 0, uses: 0, maxUses: mode === 'lord' ? 3 : 2,
-    rageNext: false, rageOn: false, stoneSkin: 0,
+    rageNext: false, rageOn: false, stoneSkin: 0, lastFx: null,
     busy: false, auto: false, done: false, opts: opts || {}, onEnd, tickTimer: null, autoTimer: null
   };
-  B.enemies.forEach(f => { f.side = 'e'; });
   B.focus = B.enemies[0];
 
   $('view').hidden = true;
@@ -3473,6 +3477,7 @@ function attackTurn() {
 function endRound() {
   const B = replay; if (!B) return;
   B.busy = false;
+  B.lastFx = null;
   const enemiesAlive = alive(B.enemies).length;
   if (!alive(B.allies).length || (enemiesAlive && B.waveRounds >= 40)) return finishBattle(false);
   if (!enemiesAlive) {
@@ -3599,6 +3604,7 @@ function usePotion(k) {
     } else if (k === 'bomb' && lord && foe) {
       const dmg = Math.max(20, Math.round(lord.atk * 1.45));
       foe.hp -= dmg;
+      B.lastFx = { attackerUid: lord.uid, targetUid: foe.uid, damage: dmg, isCrit: false };
       logLine(`<span style="color:#fb923c">💣 Лорд бросает Огненную бомбу (145% АТК): <b>${dmg}</b> чистого урона в обход брони по ${foe.name}${foe.hp <= 0 ? ' ☠' : ''}</span>`);
     } else if (k === 'skin') {
       B.stoneSkin = 2;
