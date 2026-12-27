@@ -378,41 +378,41 @@ EQUIP_SETS = [
     {
         "key": "scout", "name": "Кожа следопыта", "color": "#22c55e", "lvl_range": "1–20 ур.",
         "thresholds": [
-            {"count": 4,  "hp": 120,  "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+120 HP"},
-            {"count": 8,  "hp": 0,    "atk": 25,  "armor": 0,   "crit_pct": 0.0,  "label": "+25 Атаки"},
-            {"count": 14, "hp": 0,    "atk": 0,   "armor": 15,  "crit_pct": 4.0,  "label": "+4% Крита, +15 Брони"},
+            {"count": 4,  "hp_pct": 4.0,  "atk_pct": 0.0,  "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+4% HP"},
+            {"count": 8,  "hp_pct": 0.0,  "atk_pct": 6.0,  "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+6% Атаки"},
+            {"count": 14, "hp_pct": 0.0,  "atk_pct": 0.0,  "armor_pct": 6.0,  "crit_pct": 4.0,  "label": "+4% Крита, +6% Брони"},
         ],
     },
     {
         "key": "warden", "name": "Сталь стража", "color": "#94a3b8", "lvl_range": "30–40 ур.",
         "thresholds": [
-            {"count": 4,  "hp": 350,  "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+350 HP"},
-            {"count": 8,  "hp": 0,    "atk": 70,  "armor": 0,   "crit_pct": 0.0,  "label": "+70 Атаки"},
-            {"count": 14, "hp": 0,    "atk": 0,   "armor": 45,  "crit_pct": 6.0,  "label": "+6% Крита, +45 Брони"},
+            {"count": 4,  "hp_pct": 6.0,  "atk_pct": 0.0,  "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+6% HP"},
+            {"count": 8,  "hp_pct": 0.0,  "atk_pct": 0.0,  "armor_pct": 8.0,  "crit_pct": 0.0,  "label": "+8% Брони"},
+            {"count": 14, "hp_pct": 0.0,  "atk_pct": 9.0,  "armor_pct": 0.0,  "crit_pct": 6.0,  "label": "+6% Крита, +9% Атаки"},
         ],
     },
     {
         "key": "mithril", "name": "Мифрил рощи", "color": "#2dd4bf", "lvl_range": "50–60 ур.",
         "thresholds": [
-            {"count": 4,  "hp": 800,  "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+800 HP"},
-            {"count": 8,  "hp": 0,    "atk": 160, "armor": 0,   "crit_pct": 0.0,  "label": "+160 Атаки"},
-            {"count": 14, "hp": 0,    "atk": 0,   "armor": 100, "crit_pct": 8.0,  "label": "+8% Крита, +100 Брони"},
+            {"count": 4,  "hp_pct": 8.0,  "atk_pct": 0.0,  "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+8% HP"},
+            {"count": 8,  "hp_pct": 0.0,  "atk_pct": 10.0, "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+10% Атаки"},
+            {"count": 14, "hp_pct": 0.0,  "atk_pct": 0.0,  "armor_pct": 10.0, "crit_pct": 8.0,  "label": "+8% Крита, +10% Брони"},
         ],
     },
     {
         "key": "ancients", "name": "Золото Древних", "color": "#facc15", "lvl_range": "70–80 ур.",
         "thresholds": [
-            {"count": 4,  "hp": 1800, "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+1 800 HP"},
-            {"count": 8,  "hp": 0,    "atk": 350, "armor": 0,   "crit_pct": 0.0,  "label": "+350 Атаки"},
-            {"count": 14, "hp": 0,    "atk": 0,   "armor": 220, "crit_pct": 10.0, "label": "+10% Крита, +220 Брони"},
+            {"count": 4,  "hp_pct": 10.0, "atk_pct": 0.0,  "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+10% HP"},
+            {"count": 8,  "hp_pct": 0.0,  "atk_pct": 13.0, "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+13% Атаки"},
+            {"count": 14, "hp_pct": 0.0,  "atk_pct": 0.0,  "armor_pct": 13.0, "crit_pct": 10.0, "label": "+10% Крита, +13% Брони"},
         ],
     },
     {
         "key": "abyss", "name": "Сет Бездны", "color": "#c026d3", "lvl_range": "90–100 ур.",
         "thresholds": [
-            {"count": 4,  "hp": 3500, "atk": 0,   "armor": 0,   "crit_pct": 0.0,  "label": "+3 500 HP"},
-            {"count": 8,  "hp": 0,    "atk": 700, "armor": 0,   "crit_pct": 0.0,  "label": "+700 Атаки"},
-            {"count": 14, "hp": 0,    "atk": 0,   "armor": 450, "crit_pct": 14.0, "label": "+14% Крита, +450 Брони"},
+            {"count": 4,  "hp_pct": 13.0, "atk_pct": 0.0,  "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+13% HP"},
+            {"count": 8,  "hp_pct": 0.0,  "atk_pct": 16.0, "armor_pct": 0.0,  "crit_pct": 0.0,  "label": "+16% Атаки"},
+            {"count": 14, "hp_pct": 0.0,  "atk_pct": 0.0,  "armor_pct": 16.0, "crit_pct": 14.0, "label": "+14% Крита, +16% Брони"},
         ],
     },
 ]
@@ -680,7 +680,7 @@ def get_user_equipment_payload(
 
     # First pass for totals & sets (track items-only vs sets-only for honest power_breakdown)
     raw_items = [serialize_equip_item(by_key[s["key"]]) for s in EQUIP_SLOTS if s["key"] in by_key]
-    items_only_totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+    items_only_totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0, "set_hp_pct": 0.0, "set_atk_pct": 0.0, "set_armor_pct": 0.0, "set_crit_pct": 0.0}
     for it in raw_items:
         mt, mv = it["main_stat_type"], it["main_stat_val"]
         if mt == "crit":
@@ -706,10 +706,10 @@ def get_user_equipment_payload(
         for th in s["thresholds"]:
             active = cnt >= th["count"]
             if active:
-                totals["hp"] += th["hp"]
-                totals["atk"] += th["atk"]
-                totals["armor"] += th["armor"]
-                totals["crit_pct"] = round(totals["crit_pct"] + th["crit_pct"], 1)
+                totals["set_hp_pct"] = round(totals["set_hp_pct"] + float(th.get("hp_pct", 0.0)), 1)
+                totals["set_atk_pct"] = round(totals["set_atk_pct"] + float(th.get("atk_pct", 0.0)), 1)
+                totals["set_armor_pct"] = round(totals["set_armor_pct"] + float(th.get("armor_pct", 0.0)), 1)
+                totals["set_crit_pct"] = round(totals["set_crit_pct"] + float(th.get("crit_pct", 0.0)), 1)
             th_list.append({"count": th["count"], "label": th["label"], "active": active})
         sets_payload.append({
             "key": s["key"],
@@ -2804,9 +2804,9 @@ def compute_lord_stats(
     tal_payload = get_lord_talents_payload(conn, user_id, save_obj, lord_lvl)
     tb = tal_payload.get("bonuses") or {}
 
-    hp = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0) + float(rn.get("hp") or 0) + float(en.get("hp") or 0)
-    atk = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0) + float(rn.get("atk") or 0) + float(en.get("atk") or 0)
-    armor = (
+    hp_flat = 360 + (lord_lvl - 1) * 55 + _eff_levels(tr_hp) * 65 + float(eq.get("hp") or 0) + float(rn.get("hp") or 0) + float(en.get("hp") or 0)
+    atk_flat = 52 + (lord_lvl - 1) * 9 + _eff_levels(tr_atk) * 12 + float(eq.get("atk") or 0) + float(rn.get("atk") or 0) + float(en.get("atk") or 0)
+    armor_flat = (
         16
         + (lord_lvl - 1) * 3
         + _eff_levels(tr_arm) * 5
@@ -2815,10 +2815,18 @@ def compute_lord_stats(
         + float(en.get("armor") or 0)
         + float(tb.get("armor_lord") or 0)
     )
+    set_hp_pct = float(eq.get("set_hp_pct") or 0.0)
+    set_atk_pct = float(eq.get("set_atk_pct") or 0.0)
+    set_arm_pct = float(eq.get("set_armor_pct") or 0.0)
+    set_crit_pct = float(eq.get("set_crit_pct") or 0.0)
+
+    hp = hp_flat * (1.0 + set_hp_pct / 100.0)
+    atk = atk_flat * (1.0 + set_atk_pct / 100.0)
+    armor = armor_flat * (1.0 + set_arm_pct / 100.0)
     crit = (
         0.08
         + tr_crit * 0.002
-        + (float(eq.get("crit_pct") or 0) + float(rn.get("crit_pct") or 0)) / 100.0
+        + (float(eq.get("crit_pct") or 0) + set_crit_pct + float(rn.get("crit_pct") or 0)) / 100.0
     )
     return {
         "lord_lvl": lord_lvl,
@@ -3712,7 +3720,7 @@ def build_lord_showcase(
         rows = conn.execute("SELECT * FROM lord_equipment WHERE user_id = ?", (user_id,)).fetchall()
         by_key = {r["slot_key"]: r for r in rows}
         raw_items = [serialize_equip_item(by_key[s["key"]]) for s in EQUIP_SLOTS if s["key"] in by_key]
-        items_only_totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0}
+        items_only_totals = {"hp": 0, "atk": 0, "armor": 0, "crit_pct": 0.0, "set_hp_pct": 0.0, "set_atk_pct": 0.0, "set_armor_pct": 0.0, "set_crit_pct": 0.0}
         for it in raw_items:
             mt, mv = it["main_stat_type"], it["main_stat_val"]
             if mt == "crit":
@@ -3737,10 +3745,10 @@ def build_lord_showcase(
             for th in s["thresholds"]:
                 active = cnt >= th["count"]
                 if active:
-                    equip_all_totals["hp"] += th["hp"]
-                    equip_all_totals["atk"] += th["atk"]
-                    equip_all_totals["armor"] += th["armor"]
-                    equip_all_totals["crit_pct"] = round(equip_all_totals["crit_pct"] + th["crit_pct"], 1)
+                    equip_all_totals["set_hp_pct"] = round(equip_all_totals["set_hp_pct"] + float(th.get("hp_pct", 0.0)), 1)
+                    equip_all_totals["set_atk_pct"] = round(equip_all_totals["set_atk_pct"] + float(th.get("atk_pct", 0.0)), 1)
+                    equip_all_totals["set_armor_pct"] = round(equip_all_totals["set_armor_pct"] + float(th.get("armor_pct", 0.0)), 1)
+                    equip_all_totals["set_crit_pct"] = round(equip_all_totals["set_crit_pct"] + float(th.get("crit_pct", 0.0)), 1)
                 th_list.append({"count": th["count"], "label": th["label"], "active": active})
             sets_payload.append({"key": s["key"], "name": s["name"], "color": s["color"], "equipped_count": cnt, "thresholds": th_list})
 
@@ -3748,13 +3756,13 @@ def build_lord_showcase(
     en_totals = get_user_enchants_totals(conn, user_id)
 
     st_base_eq = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=zero_rn, enchant_totals_override=zero_en)
-    st_sets = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=zero_rn, enchant_totals_override=zero_en)
-    st_ench = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=zero_rn, enchant_totals_override=en_totals)
+    st_ench = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=zero_rn, enchant_totals_override=en_totals)
+    st_runes = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=items_only_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals)
     st_full = compute_lord_stats(conn, user_id, save_obj, lord_lvl, equip_totals_override=equip_all_totals, rune_totals_override=rn_totals, enchant_totals_override=en_totals)
 
     p_base_eq = calc_lord_power_from_stats(st_base_eq)
-    p_sets = calc_lord_power_from_stats(st_sets)
     p_ench = calc_lord_power_from_stats(st_ench)
+    p_runes = calc_lord_power_from_stats(st_runes)
     p_total = calc_lord_power_from_stats(st_full)
 
     emap = get_user_enchants_map(conn, user_id)
@@ -3788,9 +3796,9 @@ def build_lord_showcase(
         "power_total": p_total,
         "power_sources": {
             "base_and_equip": p_base_eq,
-            "sets": max(0, p_sets - p_base_eq),
-            "enchants": max(0, p_ench - p_sets),
-            "runes": max(0, p_total - p_ench),
+            "sets": max(0, p_total - p_runes),
+            "enchants": max(0, p_ench - p_base_eq),
+            "runes": max(0, p_runes - p_ench),
         },
         "combat_stats": {
             "hp": int(round(st_full["hp"])),

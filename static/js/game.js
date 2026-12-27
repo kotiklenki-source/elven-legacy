@@ -554,10 +554,13 @@ function lordEnchantSlotMap() {
 }
 function buildLord() {
   const p = state.player, tr = state.training, av = lordAvatarObj(), eq = lordEquipTotals(), rn = lordRuneTotals(), en = lordEnchantTotals(), tb = lordTalentBonuses();
-  const hp = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0) + (rn.hp || 0) + (en.hp || 0);
-  const atk = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0) + (rn.atk || 0) + (en.atk || 0);
-  const armor = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0) + tb.armor_lord;
-  const crit = 0.08 + tr.crit * 0.002 + ((eq.crit_pct || 0) + (rn.crit_pct || 0)) / 100;
+  const hpFlat = 360 + (p.level - 1) * 55 + effLevels(tr.hp) * 65 + (eq.hp || 0) + (rn.hp || 0) + (en.hp || 0);
+  const atkFlat = 52 + (p.level - 1) * 9 + effLevels(tr.atk) * 12 + (eq.atk || 0) + (rn.atk || 0) + (en.atk || 0);
+  const armFlat = 16 + (p.level - 1) * 3 + effLevels(tr.armor) * 5 + (eq.armor || 0) + (rn.armor || 0) + (en.armor || 0) + tb.armor_lord;
+  const hp = hpFlat * (1 + Number(eq.set_hp_pct || 0) / 100);
+  const atk = atkFlat * (1 + Number(eq.set_atk_pct || 0) / 100);
+  const armor = armFlat * (1 + Number(eq.set_armor_pct || 0) / 100);
+  const crit = 0.08 + tr.crit * 0.002 + ((eq.crit_pct || 0) + Number(eq.set_crit_pct || 0) + (rn.crit_pct || 0)) / 100;
   const fx = emptyFx();
   fx.regen = 0.03 + Math.min(0.12, Number(rn.regen_pct || 0) / 100);
   fx.execute = Math.min(0.40, Number(rn.execute_pct || 0) / 100);
@@ -3428,12 +3431,26 @@ function renderEquipment() {
       <div class="equip-col">${left.map(slotHtml).join('')}</div>
       <div class="equip-center">
         <div class="equip-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
-        <div style="font-size:.73rem;font-weight:700;color:#cbd5e1">14 слотов экипировки</div>
-        <div class="muted" style="font-size:.63rem;line-height:1.3">Нажми на слот для просмотра, заточки (+15) или шлифовки.</div>
-        <div style="display:flex;flex-direction:column;gap:5px;width:100%;margin-top:2px">
-          <button type="button" class="btn btn-sm" style="margin:0;width:100%" onclick="goForgeTab('enchant')">Кузница · Чары</button>
-          <button type="button" class="btn btn-gold btn-sm" style="margin:0;width:100%" onclick="goForgeTab('runes')">Кузница · Руны</button>
-          <button type="button" class="btn btn-ghost btn-sm" style="margin:0;width:100%" onclick="openTab('city','shop')">Лавка снаряжения</button>
+        <div>
+          <b style="font-size:.82rem;display:block">${lordDisplayName()}</b>
+          <div class="muted" style="font-size:.64rem">${ttl.name}</div>
+        </div>
+        <div class="hero-special-slots">
+          <button type="button" class="hero-special-slot" onclick="toast('Слот «Знамя» откроется в следующем обновлении','sp_banner')">
+            ${gIcon('battle/war_banner.webp', 'sm')}
+            <span>Знамя</span>
+            <small>скоро</small>
+          </button>
+          <button type="button" class="hero-special-slot" onclick="toast('Слот «Маунт» откроется в следующем обновлении','sp_mount')">
+            ${gIcon('talents/node_locked.webp', 'sm')}
+            <span>Маунт</span>
+            <small>скоро</small>
+          </button>
+          <button type="button" class="hero-special-slot" onclick="toast('Слот «Питомец» откроется в следующем обновлении','sp_pet')">
+            ${gIcon('battle/enemy_beast.webp', 'sm')}
+            <span>Питомец</span>
+            <small>скоро</small>
+          </button>
         </div>
       </div>
       <div class="equip-col">${right.map(slotHtml).join('')}</div>
