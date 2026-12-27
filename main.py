@@ -2495,20 +2495,20 @@ TOWER_ELEMENTS = {
 TOWER_ELEMENT_ORDER = ["common", "frost", "infernal", "ancient", "void"]
 
 TOWER_UNITS = [
-    {"id": "arc_t1", "cls": "archers", "tier": 1, "name": "Лесной разведчик",       "hp": 90,   "atk": 24,  "armor": 6},
-    {"id": "arc_t2", "cls": "archers", "tier": 2, "name": "Лесной лучник",          "hp": 130,  "atk": 36,  "armor": 9},
-    {"id": "arc_t3", "cls": "archers", "tier": 3, "name": "Теневой ассасин",        "hp": 175,  "atk": 55,  "armor": 12},
-    {"id": "arc_t4", "cls": "archers", "tier": 4, "name": "Следопыт ветра",         "hp": 240,  "atk": 78,  "armor": 15},
-    {"id": "arc_t5", "cls": "archers", "tier": 5, "name": "Лунный стрелок",         "hp": 330,  "atk": 110, "armor": 18},
-    {"id": "arc_t6", "cls": "archers", "tier": 6, "name": "Снайпер звёзд",          "hp": 450,  "atk": 155, "armor": 21},
-    {"id": "arc_t7", "cls": "archers", "tier": 7, "name": "Владыка Вечной Охоты",   "hp": 650,  "atk": 230, "armor": 24},
-    {"id": "ent_t1", "cls": "ents",    "tier": 1, "name": "Лесной росток",          "hp": 160,  "atk": 14,  "armor": 14},
-    {"id": "ent_t2", "cls": "ents",    "tier": 2, "name": "Шипастый страж",         "hp": 240,  "atk": 22,  "armor": 20},
-    {"id": "ent_t3", "cls": "ents",    "tier": 3, "name": "Мшистый голем",          "hp": 360,  "atk": 32,  "armor": 26},
-    {"id": "ent_t4", "cls": "ents",    "tier": 4, "name": "Лозовый охотник",        "hp": 510,  "atk": 48,  "armor": 32},
-    {"id": "ent_t5", "cls": "ents",    "tier": 5, "name": "Древний дуб",            "hp": 750,  "atk": 68,  "armor": 38},
-    {"id": "ent_t6", "cls": "ents",    "tier": 6, "name": "Хранитель рощи",         "hp": 1080, "atk": 95,  "armor": 44},
-    {"id": "ent_t7", "cls": "ents",    "tier": 7, "name": "Владыка Мирового Древа", "hp": 1600, "atk": 140, "armor": 50},
+    {"id": "arc_t1", "cls": "archers", "tier": 1, "name": "Лесной разведчик",       "file": "archers_t1_forest_scout",      "hp": 90,   "atk": 24,  "armor": 6},
+    {"id": "arc_t2", "cls": "archers", "tier": 2, "name": "Лесной лучник",          "file": "archers_t2_sylvan_bowman",     "hp": 130,  "atk": 36,  "armor": 9},
+    {"id": "arc_t3", "cls": "archers", "tier": 3, "name": "Теневой ассасин",        "file": "archers_t3_shadow_assassin",   "hp": 175,  "atk": 55,  "armor": 12},
+    {"id": "arc_t4", "cls": "archers", "tier": 4, "name": "Следопыт ветра",         "file": "archers_t4_wind_ranger",       "hp": 240,  "atk": 78,  "armor": 15},
+    {"id": "arc_t5", "cls": "archers", "tier": 5, "name": "Лунный стрелок",         "file": "archers_t5_moon_marksman",     "hp": 330,  "atk": 110, "armor": 18},
+    {"id": "arc_t6", "cls": "archers", "tier": 6, "name": "Снайпер звёзд",          "file": "archers_t6_starlight_sniper",  "hp": 450,  "atk": 155, "armor": 21},
+    {"id": "arc_t7", "cls": "archers", "tier": 7, "name": "Владыка Вечной Охоты",   "file": "archers_t7_eternal_hunt_lord", "hp": 650,  "atk": 230, "armor": 24},
+    {"id": "ent_t1", "cls": "ents",    "tier": 1, "name": "Лесной росток",          "file": "ents_t1_forest_sprout",        "hp": 160,  "atk": 14,  "armor": 14},
+    {"id": "ent_t2", "cls": "ents",    "tier": 2, "name": "Шипастый страж",         "file": "ents_t2_thorn_guardian",       "hp": 240,  "atk": 22,  "armor": 20},
+    {"id": "ent_t3", "cls": "ents",    "tier": 3, "name": "Мшистый голем",          "file": "ents_t3_moss_golem",           "hp": 360,  "atk": 32,  "armor": 26},
+    {"id": "ent_t4", "cls": "ents",    "tier": 4, "name": "Лозовый охотник",        "file": "ents_t4_vine_stalker",         "hp": 510,  "atk": 48,  "armor": 32},
+    {"id": "ent_t5", "cls": "ents",    "tier": 5, "name": "Древний дуб",            "file": "ents_t5_ancient_oak",          "hp": 750,  "atk": 68,  "armor": 38},
+    {"id": "ent_t6", "cls": "ents",    "tier": 6, "name": "Хранитель рощи",         "file": "ents_t6_grove_keeper",         "hp": 1080, "atk": 95,  "armor": 44},
+    {"id": "ent_t7", "cls": "ents",    "tier": 7, "name": "Владыка Мирового Древа", "file": "ents_t7_worldtree_avatar",     "hp": 1600, "atk": 140, "armor": 50},
 ]
 TOWER_UNIT_MAP = {u["id"]: u for u in TOWER_UNITS}
 
@@ -2587,12 +2587,16 @@ def _make_server_fighter(
     fx: dict[str, float],
     side: str,
     row: str = "front",
+    file: str = "archers_t1_forest_scout",
+    rarity_rank: int = 1,
+    is_boss: bool = False,
 ) -> dict[str, Any]:
     el = TOWER_ELEMENTS.get(element, TOWER_ELEMENTS["common"])
     max_hp = max(1, int(round(hp * (1.0 + fx.get("hpPct", 0.0)))))
     return {
         "uid": unit_id,
         "name": name,
+        "file": file,
         "cls": cls,
         "element": element,
         "strong_vs": el["strong_vs"],
@@ -2613,6 +2617,8 @@ def _make_server_fighter(
         "ally_heal": fx.get("allyHeal", 0.0),
         "side": side,
         "row": row,
+        "rarity_rank": rarity_rank,
+        "is_boss": is_boss,
     }
 
 
@@ -2653,7 +2659,11 @@ def build_player_tower_team(
         "resilience": float(tb.get("resilience_lord") or 0),
     }
     team = [
-        _make_server_fighter("lord", lord_name, "ents", "common", lord_hp, lord_atk, lord_arm, lord_crit, lord_fx, "a", "front")
+        _make_server_fighter(
+            "player_lord", lord_name, "archers", "common",
+            lord_hp, lord_atk, lord_arm, lord_crit, lord_fx, "a", "front",
+            file="archers_t7_eternal_hunt_lord", rarity_rank=5,
+        )
     ]
 
     cards = save_obj.get("cards") or {}
@@ -2699,7 +2709,13 @@ def build_player_tower_team(
         arm_val = u["armor"] + 2 * c_polish + _eff_levels(tr_arm) * 2 + float(tb.get("armor_army") or 0)
         crit_val = 0.05 + 0.01 * c_polish + tr_crit * 0.0035
         row_pos = "back" if slot_idx >= 5 else "front"
-        team.append(_make_server_fighter(uid, u["name"], u["cls"], c_el, hp_val, atk_val, arm_val, crit_val, fx, "a", row_pos))
+        team.append(
+            _make_server_fighter(
+                f"player_{slot_idx}_{uid}", u["name"], u["cls"], c_el,
+                hp_val, atk_val, arm_val, crit_val, fx, "a", row_pos,
+                file=u["file"], rarity_rank=c_rank,
+            )
+        )
 
     return team
 
@@ -2777,7 +2793,7 @@ def build_tower_floor_enemies(floor: int) -> tuple[dict[str, Any], list[dict[str
         row_pos = "front" if idx < 2 else "back"
         raw_fighters.append(
             _make_server_fighter(
-                f"tw_{f}_{idx}",
+                f"enemy_{idx}_f{f}",
                 u["name"],
                 u["cls"],
                 u_el,
@@ -2788,6 +2804,9 @@ def build_tower_floor_enemies(floor: int) -> tuple[dict[str, Any], list[dict[str
                 fx,
                 "e",
                 row_pos,
+                file=u["file"],
+                rarity_rank=min(6, 1 + f // 10),
+                is_boss=(is_boss and idx == 0),
             )
         )
 
@@ -2833,9 +2852,29 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                 return x
         return pool[-1]
 
-    ally_power = sum(_fighter_power(x) for x in allies)
-    enemy_power = sum(_fighter_power(x) for x in enemies)
-    highlights: list[str] = []
+    def serialize_roster(group: list[dict[str, Any]], side_label: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "uid": x["uid"],
+                "side": side_label,
+                "name": x["name"],
+                "file": x.get("file") or "archers_t1_forest_scout",
+                "cls": x["cls"],
+                "element": x["element"],
+                "max_hp": int(x["max_hp"]),
+                "power": _fighter_power(x),
+                "rarity_rank": int(x.get("rarity_rank") or 1),
+                "is_boss": bool(x.get("is_boss")),
+            }
+            for x in group
+        ]
+
+    allies_init = serialize_roster(allies, "player")
+    enemies_init = serialize_roster(enemies, "enemy")
+    ally_power = sum(x["power"] for x in allies_init)
+    enemy_power = sum(x["power"] for x in enemies_init)
+    events: list[dict[str, Any]] = []
+    highlights: list[dict[str, Any]] = []
     rounds = 0
     total_ally_dmg = 0
     total_enemy_dmg = 0
@@ -2845,6 +2884,8 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
         for side in ("a", "e"):
             group = allies if side == "a" else enemies
             opp_group = enemies if side == "a" else allies
+            att_side = "player" if side == "a" else "enemy"
+            tgt_side = "enemy" if side == "a" else "player"
             for f in group:
                 if f["hp"] <= 0:
                     continue
@@ -2855,9 +2896,10 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                     f["hp"] = min(float(f["max_hp"]), f["hp"] + f["max_hp"] * f["regen"])
                 if f["heal_aura"] > 0:
                     for m in mates:
-                        m["hp"] = min(float(m["max_hp"]), m["hp"] + m["max_hp"] * f["heal_aura"])
+                        if m["hp"] > 0:
+                            m["hp"] = min(float(m["max_hp"]), m["hp"] + m["max_hp"] * f["heal_aura"])
                 shots = 1 + (1 if random.random() < f["double_shot"] else 0)
-                for _ in range(shots):
+                for shot_idx in range(shots):
                     if f["hp"] <= 0:
                         break
                     foes = alive_list(opp_group)
@@ -2868,34 +2910,59 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                     if f["strong_vs"] and f["strong_vs"] == t["element"]:
                         dmg *= 1.5
                     eff_crit = max(0.0, f["crit"] - t["resilience"])
-                    crit_tag = ""
+                    is_crit = False
+                    is_supercrit = False
                     if eff_crit >= 1.0 or random.random() < eff_crit:
+                        is_crit = True
                         super_ch = max(0.0, eff_crit - 1.0)
                         if super_ch > 0 and (super_ch >= 1.0 or random.random() < super_ch):
                             dmg *= (f["crit_dmg"] + 0.5)
-                            crit_tag = " [сверхкрит]"
+                            is_supercrit = True
                         else:
                             dmg *= f["crit_dmg"]
-                            crit_tag = " [крит]"
                     dmg *= 100.0 / (100.0 + t["armor"] * (1.0 - f["armor_pen"]))
                     dmg *= (1.0 - t["dmg_reduce"])
                     dmg_i = max(1, int(round(dmg)))
-                    t["hp"] -= dmg_i
+                    t["hp"] = max(0.0, t["hp"] - dmg_i)
                     if side == "a":
                         total_ally_dmg += dmg_i
                     else:
                         total_enemy_dmg += dmg_i
+
+                    refl = 0
                     if t["thorns"] > 0 and t["hp"] > 0:
                         refl = int(round(dmg_i * t["thorns"]))
-                        f["hp"] -= refl
-                    if f["lifesteal"] > 0:
+                        f["hp"] = max(0.0, f["hp"] - refl)
+                    # Only heal if attacker survived thorns!
+                    if f["hp"] > 0 and f["lifesteal"] > 0:
                         f["hp"] = min(float(f["max_hp"]), f["hp"] + dmg_i * f["lifesteal"])
-                    if f["ally_heal"] > 0 and mates:
-                        weakest = min(mates, key=lambda x: x["hp"] / max(1, x["max_hp"]))
-                        weakest["hp"] = min(float(weakest["max_hp"]), weakest["hp"] + dmg_i * f["ally_heal"])
-                    if len(highlights) < 12 and (t["hp"] <= 0 or crit_tag):
-                        ko = " (пал)" if t["hp"] <= 0 else ""
-                        highlights.append(f"Р{rnd}: {f['name']} → {t['name']} −{dmg_i}{crit_tag}{ko}")
+                    if f["hp"] > 0 and f["ally_heal"] > 0:
+                        living_mates = alive_list(group)
+                        if living_mates:
+                            weakest = min(living_mates, key=lambda x: x["hp"] / max(1, x["max_hp"]))
+                            weakest["hp"] = min(float(weakest["max_hp"]), weakest["hp"] + dmg_i * f["ally_heal"])
+
+                    ev = {
+                        "round": rnd,
+                        "attacker_uid": f["uid"],
+                        "attacker_name": f["name"],
+                        "attacker_side": att_side,
+                        "target_uid": t["uid"],
+                        "target_name": t["name"],
+                        "target_side": tgt_side,
+                        "damage": dmg_i,
+                        "is_crit": is_crit,
+                        "is_supercrit": is_supercrit,
+                        "is_double": shot_idx == 1,
+                        "killed": t["hp"] <= 0,
+                        "target_hp": int(round(max(0.0, t["hp"]))),
+                        "attacker_hp": int(round(max(0.0, f["hp"]))),
+                        "thorns_dmg": refl,
+                        "attacker_killed": f["hp"] <= 0,
+                    }
+                    events.append(ev)
+                    if len(highlights) < 16 and (ev["killed"] or ev["attacker_killed"] or is_crit):
+                        highlights.append(ev)
         if not alive_list(enemies) or not alive_list(allies):
             break
 
@@ -2905,6 +2972,9 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
     return {
         "win": win,
         "rounds": rounds,
+        "allies": allies_init,
+        "enemies": enemies_init,
+        "events": events,
         "allies_left": allies_left,
         "allies_total": len(allies),
         "enemies_left": enemies_left,

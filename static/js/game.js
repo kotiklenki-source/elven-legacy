@@ -50,6 +50,7 @@ let towerData = null;
 let towerBoard = null;
 let towerBusy = false;
 let towerSubTab = 'climb';
+let towerBattleSpeed = 1;
 const ui = {
   tab: 'citadel',
   heroSub: 'equip',
@@ -3360,7 +3361,7 @@ function renderClans() {
 let replay = null;
 const AUTO_DELAY = 600, EVENT_DELAY = 130;
 
-function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin) {
+function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin, replayFx) {
   const hp = Math.max(0, Math.round(f.hp)), dead = hp <= 0;
   if (isLordDuel) {
     const pct = clamp(hp / f.maxHp * 100, 0, 100);
@@ -3382,10 +3383,16 @@ function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin) {
       </div></div>`;
   }
   const rCls = ally && f.rarityRank ? `rar-${f.rarityRank}` : '';
-  return `<div class="fighter ${dead ? 'dead' : ''} ${focused ? 'focus' : ''}" style="border-color:${f.color}66" ${!ally && !dead ? `onclick="setFocus(${k})"` : ''}>
+  const isAtk = replayFx && f.uid && replayFx.attackerUid === f.uid;
+  const isHit = replayFx && f.uid && replayFx.targetUid === f.uid;
+  const fxCls = `${isAtk ? (ally ? 'atk-lunge' : 'atk-lunge enemy-lunge') : ''} ${isHit ? (replayFx.isCrit ? 'crit-hit' : 'hit-flash') : ''}`;
+  const dmgPop = isHit ? `<span class="dmg-pop ${replayFx.isCrit ? 'crit' : ''}">${replayFx.isCrit ? 'КРИТ ' : ''}−${fmt(replayFx.damage)}</span>` : '';
+  const noClick = replay && replay.mode === 'tower_replay';
+  return `<div class="fighter ${dead ? 'dead' : ''} ${focused ? 'focus' : ''} ${fxCls}" data-uid="${f.uid || ''}" style="border-color:${f.color}66" ${!ally && !dead && !noClick ? `onclick="setFocus(${k})"` : ''}>
+    ${dmgPop}
     <div class="mini ${rCls}" style="${rCls ? '' : 'border-color:' + f.color}">${img(f.file, f.element, f.cls)}</div>
     <div class="f-info">
-      <div class="f-name" style="color:${f.color}" title="${f.name}">${focused ? '🎯 ' : ''}${f.name}</div>
+      <div class="f-name" style="color:${f.color}" title="${escHtml(f.name)}">${focused ? '🎯 ' : ''}${f.isBoss ? `${bossIcon(f.element, 'sm')} ` : ''}${escHtml(f.name)}</div>
       <div class="f-hp">❤️ ${fmt(hp)} / ${fmt(f.maxHp)}</div>
       ${bar(hp, f.maxHp, ally ? '' : 'red')}
     </div></div>`;
@@ -3394,16 +3401,19 @@ function fighterRow(f, ally, k, focused, isLordDuel, stoneSkin) {
 function renderBattle() {
   const B = replay; if (!B) return;
   const duel = B.mode === 'lord';
+  const isTower = B.mode === 'tower_replay';
   $('battleField').classList.toggle('duel-mode', duel);
   $('battleAllies').innerHTML = rich(
     `<div class="col-title">${duel ? '👑 Твой Лорд' : `${gIcon('battle/war_banner.webp', 'sm')} Твой отряд`}</div>` +
-    B.allies.map((f, k) => fighterRow(f, true, k, false, duel, B.stoneSkin)).join('')
+    B.allies.map((f, k) => fighterRow(f, true, k, false, duel, B.stoneSkin, B.lastFx)).join('')
   );
   $('battleEnemies').innerHTML = rich(
-    `<div class="col-title">${duel ? `${gIcon('battle/enemy_beast.webp', 'sm')} Противник` : `${gIcon('battle/enemy_beast.webp', 'sm')} Враги · выбери цель`}</div>` +
-    B.enemies.map((f, k) => fighterRow(f, false, k, f === B.focus && f.hp > 0, duel, false)).join('')
+    `<div class="col-title">${duel ? `${gIcon('battle/enemy_beast.webp', 'sm')} Противник` : (isTower ? `${gIcon('battle/enemy_beast.webp', 'sm')} Враги · Этаж ${B.floor}` : `${gIcon('battle/enemy_beast.webp', 'sm')} Враги · выбери цель`)}</div>` +
+    B.enemies.map((f, k) => fighterRow(f, false, k, !isTower && f === B.focus && f.hp > 0, duel, false, B.lastFx)).join('')
   );
-  $('battleStatus').textContent = duel ? `Дуэль 1 на 1 · Раунд ${B.round}` : `Волна ${B.w + 1}/${B.waves.length} · Раунд ${B.round}`;
+  $('battleStatus').textContent = duel
+    ? `Дуэль 1 на 1 · Раунд ${B.round}`
+    : (isTower ? `Башня Испытаний · Этаж ${B.floor} · Раунд ${B.round}` : `Волна ${B.w + 1}/${B.waves.length} · Раунд ${B.round}`);
 }
 
 function logLine(html) {
@@ -3532,6 +3542,17 @@ function finishBattle(win) {
 
 function renderControls() {
   const B = replay; if (!B) return;
+  if (B.mode === 'tower_replay') {
+    $('potionRow').innerHTML = rich(`
+      <div class="ctl-row">
+        <button type="button" class="btn auto-btn ${B.speed === 2 ? 'on' : ''}" ${B.done ? 'disabled' : ''} onclick="toggleTowerSpeed()">
+          <span class="inline-token">${gIcon('battle/speed_x2.webp', 'sm')} Скорость: ×${B.speed}</span>
+        </button>
+        <button type="button" class="btn btn-gold" style="margin:0" ${B.done ? 'disabled' : ''} onclick="skipTowerReplay()">Пропустить ››</button>
+      </div>
+      <div class="muted potion-info">Автобой Башни Испытаний · Этаж ${B.floor}</div>`);
+    return;
+  }
   const used = B.uses, locked = B.done || B.busy;
   const shortNames = { heal: 'Лечение', bomb: 'Бомба', skin: 'Кам. кожа', rage: 'Ярость' };
   const keys = B.mode === 'lord' ? ['heal', 'bomb', 'skin'] : ['heal', 'rage'];
@@ -3619,6 +3640,20 @@ function usePotion(k) {
 }
 
 function closeBattle(force) {
+  if (replay && replay.mode === 'tower_replay') {
+    if (!replay.done && !force) {
+      skipTowerReplay();
+      return;
+    }
+    clearTimeout(replay.tickTimer);
+    clearTimeout(replay.autoTimer);
+    replay = null;
+    $('battleResultModal').hidden = true;
+    $('battleScreen').hidden = true;
+    $('view').hidden = false;
+    render();
+    return;
+  }
   if (replay && !replay.done && !force) {
     if (replay.busy) return toast('Дождись завершения удара', 'wait_turn');
     if (!confirm('Отступить с поля боя? Потраченная энергия/ключ не вернутся.')) return;
@@ -4238,6 +4273,140 @@ function closeTowerModal() {
   const m = $('towerModal');
   if (m) m.hidden = true;
 }
+function formatTowerEventHtml(ev) {
+  if (typeof ev === 'string') return escHtml(ev);
+  const aCol = ev.attacker_side === 'player' ? '#86efac' : '#fca5a5';
+  const tCol = ev.target_side === 'player' ? '#86efac' : '#fca5a5';
+  let tags = '';
+  if (ev.is_double) {
+    tags += ` <span class="inline-token">${gIcon('battle/double_strike.webp', 'sm')}${ev.is_crit ? 'двойной крит' : 'двойной'}</span>`;
+  } else if (ev.is_supercrit) {
+    tags += ` <span class="inline-token" style="color:#fb7185"><b>${gIcon('battle/crit_spark.webp', 'sm')} сверхкрит</b></span>`;
+  } else if (ev.is_crit) {
+    tags += ` <span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} крит</span>`;
+  }
+  if (ev.thorns_dmg > 0) {
+    tags += ` <span class="inline-token">${gIcon('battle/thorns_reflect.webp', 'sm')}−${ev.thorns_dmg}</span>`;
+  }
+  const ko = ev.killed ? ' <b>☠</b>' : '';
+  const atkKo = ev.attacker_killed ? ' <span style="color:#fca5a5">(пал от шипов ☠)</span>' : '';
+  return `<span style="color:#64748b">Р${ev.round}:</span> <span style="color:${aCol};font-weight:700">${escHtml(ev.attacker_name)}</span> → <span style="color:${tCol}">${escHtml(ev.target_name)}</span> <b>−${fmt(ev.damage)}</b>${tags}${ko}${atkKo}`;
+}
+function startTowerReplay(data) {
+  if (replay) { clearTimeout(replay.tickTimer); clearTimeout(replay.autoTimer); }
+  const b = data.battle || {};
+  const meta = data.floor_meta || {};
+  const mapFighter = (x, sideChar) => {
+    const el = ELEMENTS[x.element] || ELEMENTS.common;
+    return {
+      uid: x.uid, name: x.name, file: x.file || 'archers_t1_forest_scout',
+      cls: x.cls || 'archers', element: x.element || 'common', color: el.color,
+      maxHp: Number(x.max_hp || 1), hp: Number(x.max_hp || 1),
+      rarityRank: Number(x.rarity_rank || 1), isBoss: !!x.is_boss, side: sideChar
+    };
+  };
+  const allies = (b.allies || []).map(x => mapFighter(x, 'a'));
+  const enemies = (b.enemies || []).map(x => mapFighter(x, 'e'));
+  const byUid = {};
+  allies.forEach(f => { byUid[f.uid] = f; });
+  enemies.forEach(f => { byUid[f.uid] = f; });
+
+  const B = replay = {
+    mode: 'tower_replay',
+    title: `${gIcon('locations/tower.webp', 'sm')} Башня · Этаж ${data.floor}${meta.is_boss ? ' (БОСС)' : ''}`,
+    floor: data.floor,
+    allies,
+    enemies,
+    waves: [enemies],
+    w: 0,
+    byUid,
+    events: Array.isArray(b.events) ? b.events : [],
+    evIdx: 0,
+    lastRoundLogged: 0,
+    round: 1,
+    speed: towerBattleSpeed || 1,
+    lastFx: null,
+    towerResp: data,
+    done: false,
+    busy: true,
+    opts: { mode: 'tower_replay', backTab: 'tower' },
+    tickTimer: null,
+    autoTimer: null
+  };
+
+  $('view').hidden = true;
+  $('battleScreen').hidden = false;
+  $('battleTitle').innerHTML = rich(B.title);
+  $('battleLog').innerHTML = '';
+  $('battleSummary').innerHTML = '';
+  logLine(`<b style="color:#fbbf24">${gIcon('locations/tower.webp', 'sm')} Этаж ${data.floor}: ${escHtml(meta.name || '')}</b> · Мощь ${fmt(b.player_power || 0)} vs ${fmt(b.enemy_power || 0)}`);
+  renderBattle();
+  renderControls();
+  window.scrollTo(0, 0);
+  B.tickTimer = setTimeout(playNextTowerEvent, B.speed === 2 ? 150 : 280);
+}
+function playNextTowerEvent() {
+  const B = replay;
+  if (!B || B.mode !== 'tower_replay' || B.done) return;
+  if (B.evIdx >= B.events.length) {
+    B.lastFx = null;
+    renderBattle();
+    B.tickTimer = setTimeout(finishTowerReplay, B.speed === 2 ? 220 : 420);
+    return;
+  }
+  const ev = B.events[B.evIdx++];
+  B.round = ev.round || B.round;
+  if (B.round !== B.lastRoundLogged) {
+    B.lastRoundLogged = B.round;
+    logLine(`<b style="color:#64748b">— Раунд ${B.round} —</b>`);
+  }
+  const tgt = B.byUid[ev.target_uid];
+  const atk = B.byUid[ev.attacker_uid];
+  if (tgt) tgt.hp = Math.max(0, Number(ev.target_hp));
+  if (atk) atk.hp = Math.max(0, Number(ev.attacker_hp));
+  B.lastFx = { attackerUid: ev.attacker_uid, targetUid: ev.target_uid, damage: ev.damage, isCrit: !!ev.is_crit };
+  logLine(formatTowerEventHtml(ev));
+  renderBattle();
+  B.tickTimer = setTimeout(playNextTowerEvent, B.speed === 2 ? 170 : 380);
+}
+function toggleTowerSpeed() {
+  const B = replay;
+  if (!B || B.mode !== 'tower_replay' || B.done) return;
+  B.speed = B.speed === 2 ? 1 : 2;
+  towerBattleSpeed = B.speed;
+  renderControls();
+}
+function skipTowerReplay() {
+  const B = replay;
+  if (!B || B.mode !== 'tower_replay' || B.done) return;
+  clearTimeout(B.tickTimer);
+  clearTimeout(B.autoTimer);
+  // Apply remaining events instantaneously so final HP matches server state
+  while (B.evIdx < B.events.length) {
+    const ev = B.events[B.evIdx++];
+    B.round = ev.round || B.round;
+    const tgt = B.byUid[ev.target_uid];
+    const atk = B.byUid[ev.attacker_uid];
+    if (tgt) tgt.hp = Math.max(0, Number(ev.target_hp));
+    if (atk) atk.hp = Math.max(0, Number(ev.attacker_hp));
+  }
+  finishTowerReplay();
+}
+function finishTowerReplay() {
+  const B = replay;
+  if (!B || B.mode !== 'tower_replay' || B.done) return;
+  B.done = true;
+  B.busy = false;
+  clearTimeout(B.tickTimer);
+  clearTimeout(B.autoTimer);
+  const resp = B.towerResp;
+  replay = null;
+  $('battleScreen').hidden = true;
+  $('view').hidden = false;
+  ui.tab = 'tower';
+  render();
+  openTowerResultModal(resp);
+}
 function openTowerResultModal(data) {
   const m = $('towerModal');
   const box = $('towerModalBox');
@@ -4259,8 +4428,9 @@ function openTowerResultModal(data) {
       ${rw.scrolls ? `<span class="inline-token"><b>+${rw.scrolls}</b> ${gIcon('resources/scroll_exp.webp', 'sm')}</span>` : ''}
     </div>` : `<div class="muted" style="margin-top:4px">Попыток при поражении осталось: <b style="color:#fca5a5">${st.tower_defeat_tries}/${st.tower_defeat_tries_max || 3}</b></div>`;
 
-  const logsHtml = (b.highlights && b.highlights.length)
-    ? `<div class="tower-log-scroll">${b.highlights.map(line => `<div>${escHtml(line)}</div>`).join('')}</div>`
+  const logItems = (b.highlights && b.highlights.length) ? b.highlights : (b.events || []).slice(0, 12);
+  const logsHtml = logItems.length
+    ? `<div class="tower-log-scroll">${logItems.map(ev => `<div>${formatTowerEventHtml(ev)}</div>`).join('')}</div>`
     : '';
 
   box.innerHTML = rich(`
@@ -4272,8 +4442,8 @@ function openTowerResultModal(data) {
     </div>
     ${logsHtml}
     <div style="display:flex;gap:8px;margin-top:8px">
-      ${canNext ? `<button type="button" class="btn" style="flex:1;margin:0" onclick="closeTowerModal();fightTower()">Следующий этаж (${data.floor + 1})</button>` : ''}
-      <button type="button" class="btn btn-ghost" style="flex:1;margin:0" onclick="closeTowerModal()">Закрыть</button>
+      ${canNext ? `<button type="button" class="btn btn-patrol-start" style="flex:1;margin:0" onclick="closeTowerModal();fightTower()">Следующий этаж (${data.floor + 1})</button>` : ''}
+      <button type="button" class="btn tower-modal-close" style="flex:1;margin:0" onclick="closeTowerModal()">Закрыть</button>
     </div>
   `);
   m.hidden = false;
@@ -4455,9 +4625,13 @@ async function fightTower() {
     if (typeof data._rev === 'number') state._rev = data._rev;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     towerBoard = null;
-    openTowerResultModal(data);
+    if (data.battle && Array.isArray(data.battle.allies) && Array.isArray(data.battle.enemies) && Array.isArray(data.battle.events)) {
+      startTowerReplay(data);
+    } else {
+      openTowerResultModal(data);
+    }
   } catch (e) { toast('Ошибка связи с сервером', 'tw_net'); }
-  finally { towerBusy = false; render(); }
+  finally { towerBusy = false; if (!replay) render(); }
 }
 async function sweepTower(paid) {
   if (!authToken || towerBusy) return;
