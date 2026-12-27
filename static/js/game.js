@@ -75,7 +75,7 @@ const ui = {
   forgeTab: 'polish',
   shopTierIdx: null,
   equipSlot: null,
-  clanEmblem: '🦅',
+  clanEmblem: 'resources/guild_badge.webp',
   chapter: 0,
   cityFilter: 'all',
   armyFilter: 'all',
@@ -112,7 +112,7 @@ function defaultState() {
     inventory: { chests: [] },
     potions: { heal: 3, bomb: 2, skin: 2, rage: 2 },
     training: { stamina: 0, hp: 0, atk: 0, armor: 0, crit: 0 },
-    profile: { lord_name: '', avatar_id: 'lord_gold', frame_id: 'gold', title_id: 'scout' },
+    profile: { lord_name: '', avatar_id: 'lord_gold', avatar_url: '', frame_id: 'gold', title_id: 'scout' },
     stats: { wins: 0 },
     clan: null,
     contracts: { frost: 2, infernal: 2, ancient: 2, void: 2 },
@@ -532,6 +532,18 @@ function lordAvatarObj() {
   const id = lordProfile().avatar_id;
   return LORD_AVATARS.find(a => a.id === id) || LORD_AVATARS[0];
 }
+function lordAvatarUrl() {
+  return ((state.profile && state.profile.avatar_url) || '').trim();
+}
+function renderLordAvatarHtml(av) {
+  const url = lordAvatarUrl();
+  if (url) return `<img class="lord-custom-ava" src="${escHtml(url)}" alt="Аватар Лорда">`;
+  const a = av || lordAvatarObj();
+  return img(a.file, a.el, a.cls);
+}
+function avaEditBadgeHtml() {
+  return `<span class="ava-edit-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></span>`;
+}
 function lordFrameObj() {
   const id = lordProfile().frame_id;
   return LORD_FRAMES.find(f => f.id === id) || LORD_FRAMES[3];
@@ -673,7 +685,7 @@ function strike(f, t, B, second, dmgScale) {
   let d = f.atk * (0.9 + Math.random() * 0.2) * (dmgScale || 1), tags = '';
   if (f.side === 'a' && B.rageOn) d *= 1.35;
   if (f.strongVs && f.strongVs === t.element && !(f.side === 'e' && B.opts.enemyNoCounter)) {
-    d *= 1.5; tags += ' 🔺стихия';
+    d *= 1.5; tags += ` ${renderStatIcon('crit_dmg', 'стихия', { color: '#fb923c' })}`;
   }
   if (f.execute > 0 && t.hp < t.maxHp * 0.35) {
     d *= (1 + f.execute);
@@ -737,24 +749,47 @@ function* roundGen(B) {
       if (f.healAura) mates.forEach(m => m.hp = Math.min(m.maxHp, m.hp + m.maxHp * f.healAura));
       if (f.petSkill && B.round % 3 === 0 && f.hp > 0) {
         const foesPet = alive(side === 'a' ? B.enemies : B.allies);
+        const matesPet = alive(group);
         if (foesPet.length) {
-          const pt = foesPet[0];
           const ps = f.petSkill;
           let pParts = [];
-          if (ps.heal_pct > 0) {
-            const beforeH = f.hp;
-            f.hp = Math.min(f.maxHp, f.hp + f.maxHp * (ps.heal_pct / 100));
-            const hAmt = Math.round(f.hp - beforeH);
-            if (hAmt > 0) pParts.push(`<span style="color:#4ade80">+${fmt(hAmt)} HP</span>`);
+          if (ps.heal_pct > 0 && matesPet.length) {
+            if (ps.aoe_heal) {
+              let totH = 0;
+              matesPet.forEach(m => {
+                const bh = m.hp;
+                m.hp = Math.min(m.maxHp, m.hp + m.maxHp * (ps.heal_pct / 100));
+                totH += Math.round(m.hp - bh);
+              });
+              if (totH > 0) pParts.push(`<span style="color:#4ade80">+${fmt(totH)} HP всем (${matesPet.length} союз.)</span>`);
+            } else {
+              const ht = matesPet.reduce((low, m) => (m.hp / Math.max(1, m.maxHp) < low.hp / Math.max(1, low.maxHp) ? m : low), matesPet[0]);
+              const bh = ht.hp;
+              ht.hp = Math.min(ht.maxHp, ht.hp + ht.maxHp * (ps.heal_pct / 100));
+              const hAmt = Math.round(ht.hp - bh);
+              if (hAmt > 0) pParts.push(`<span style="color:#4ade80">+${fmt(hAmt)} HP (${escHtml(ht.name)})</span>`);
+            }
           }
           if (ps.dmg_pct > 0) {
             const pen = Math.min(0.95, Number(ps.armor_pen || 0));
-            const pDmg = Math.max(1, Math.round(f.atk * (ps.dmg_pct / 100) * (100 / (100 + pt.armor * (1 - pen)))));
-            pt.hp = Math.max(0, pt.hp - pDmg);
-            B.lastFx = { attackerUid: f.uid, targetUid: pt.uid, damage: pDmg, isCrit: false };
-            pParts.push(`<b>−${fmt(pDmg)}</b> по ${pt.name}${pt.hp <= 0 ? ' ☠' : ''}`);
+            const targets = ps.aoe_dmg ? foesPet : [foesPet[0]];
+            let totD = 0, kills = 0;
+            targets.forEach(dt => {
+              const d = Math.max(1, Math.round(f.atk * (ps.dmg_pct / 100) * (100 / (100 + dt.armor * (1 - pen)))));
+              dt.hp = Math.max(0, dt.hp - d);
+              totD += d;
+              if (dt.hp <= 0) kills++;
+            });
+            B.lastFx = { attackerUid: f.uid, targetUid: targets[0].uid, damage: totD, isCrit: false };
+            if (ps.aoe_dmg) {
+              pParts.push(`<b>−${fmt(totD)}</b> по всем (${targets.length} цел.)${kills > 0 ? ` <span class="inline-token">${gIcon('battle/skull_ko.webp', 'sm')}${kills > 1 ? '×' + kills : ''}</span>` : ''}`);
+            } else {
+              pParts.push(`<b>−${fmt(totD)}</b> по ${escHtml(targets[0].name)}${kills > 0 ? ` ${gIcon('battle/skull_ko.webp', 'sm')}` : ''}`);
+            }
           }
-          yield { text: `<span style="color:#c084fc"><b>★ ${escHtml(ps.pet_name)}</b> (${escHtml(ps.skill_name)}):</span> ${pParts.join(' · ')}` };
+          if (pParts.length) {
+            yield { text: `<span style="color:#c084fc"><b>★ ${escHtml(ps.pet_name)}</b> (${escHtml(ps.skill_name)}):</span> ${pParts.join(' · ')}` };
+          }
         }
       }
       const shotMults = [1];
@@ -795,7 +830,7 @@ function addAccountXp(n) {
     state.energyTs = serverNow();
   }
   if (ups) {
-    toast(`🎉 Уровень Лорда ${p.level}! Макс. энергия +${ups * ENERGY_PER_ACC_LVL} (${getMaxEnergy()} ⚡), +${ups * 250} 🪙, +${ups * 5} 💎, +${ups * 2} 🟨`, 'lvl_up', ups);
+    toast(`${gIcon('battle/trophy_victory.webp', 'sm')} Уровень Лорда ${p.level}! Макс. энергия +${ups * ENERGY_PER_ACC_LVL} (${getMaxEnergy()} ⚡), +${ups * 250} 🪙, +${ups * 5} 💎, +${ups * 2} 🟨`, 'lvl_up', ups);
   }
   return ups;
 }
@@ -915,7 +950,7 @@ function fightCampaign(g) {
         state.keys += 1;
         if (first && si.chap.unlockUnitId) {
           const uu = UNIT(si.chap.unlockUnitId);
-          unlockMsg = `<br>🔓 <b style="color:#fde047">Глава ${si.chap.num} пройдена! Открыта карточка: ${uu.name} (T${uu.tier}) — доступна в Городе!</b>`;
+          unlockMsg = `<br><span class="inline-token">${gIcon('battle/warrior_card.webp', 'sm')} <b style="color:#fde047">Глава ${si.chap.num} пройдена! Открыта карточка: ${uu.name} (T${uu.tier}) — доступна в Городе!</b></span>`;
         }
         const chestId = 'ch_' + Date.now() + '_' + si.ch;
         state.inventory.chests.push({
@@ -1251,11 +1286,11 @@ async function fightArena(i) {
       state.gold += gold; giveSquadXp(Math.round(25 * cm)); addAccountXp(Math.round(25 * cm));
       const dr = rollConsumableDrops(0.8);
       const after = leagueOf(state.trophies);
-      html = `<div class="result win"><b>${gIcon('battle/trophy_victory.webp', 'sm')} Победа над ${opp.name}!</b><br><span class="inline-token">+${kind.win} 🏆</span> · <span class="inline-token">+${kind.tokens} ${gIcon('resources/arena_medal.webp', 'sm')}</span> · <b class="inline-token">+${kind.ingots} 🟨</b> · <span class="inline-token">+${fmt(gold)} 🪙</span>${dr.length ? ' · ' + dr.map(d => `<span class="inline-token">${d}</span>`).join(' ') : ''}${after.name !== before ? `<br>🎉 Новая лига: ${gIcon(after.icon, 'sm')} ${after.name}` : ''}</div>`;
+      html = `<div class="result win"><b>${gIcon('battle/trophy_victory.webp', 'sm')} Победа над ${opp.name}!</b><br><span class="inline-token">+${kind.win} 🏆</span> · <span class="inline-token">+${kind.tokens} ${gIcon('resources/arena_medal.webp', 'sm')}</span> · <b class="inline-token">+${kind.ingots} 🟨</b> · <span class="inline-token">+${fmt(gold)} 🪙</span>${dr.length ? ' · ' + dr.map(d => `<span class="inline-token">${d}</span>`).join(' ') : ''}${after.name !== before ? `<br>${gIcon('battle/trophy_victory.webp', 'sm')} Новая лига: ${gIcon(after.icon, 'sm')} ${after.name}` : ''}</div>`;
     } else {
       const loss = Math.min(state.trophies, kind.lose);
       state.trophies -= loss; state.tokens += 1; state.arena.losses++;
-      html = `<div class="result lose"><b>💀 Поражение от ${opp.name}</b><br><span class="inline-token">−${loss} 🏆</span> · <span class="inline-token">+1 ${gIcon('resources/arena_medal.webp', 'sm')}</span> медаль утешения</div>`;
+      html = `<div class="result lose"><b>${gIcon('battle/skull_ko.webp', 'sm')} Поражение от ${opp.name}</b><br><span class="inline-token">−${loss} 🏆</span> · <span class="inline-token">+1 ${gIcon('resources/arena_medal.webp', 'sm')}</span> медаль утешения</div>`;
     }
     genOpponents();
     return html;
@@ -1677,7 +1712,7 @@ function clickSquadSlot(idx) {
   ui.swapSlot = null;
   save();
   render();
-  toast('🔄 Позиция в отряде обновлена', 'sq_swap', 1);
+  toast('Позиция в отряде обновлена', 'sq_swap', 1);
 }
 function removeFromSquadIdx(e, idx) {
   e.stopPropagation();
@@ -1736,7 +1771,7 @@ function joinPresetClan(id) {
   toast(`🛡️ Ты вступил в клан «${pr.name}» (+${clanBonusPct()}% к опыту и золоту)!`, 'clan_join');
 }
 function pickClanEmblem(idx) {
-  ui.clanEmblem = CLAN_EMBLEMS[idx] || '🦅';
+  ui.clanEmblem = CLAN_EMBLEMS[idx] || 'resources/guild_badge.webp';
   render();
 }
 function createClan() {
@@ -1745,9 +1780,9 @@ function createClan() {
   if (name.length < 3) return toast('Введи название клана (минимум 3 символа)', 'clan_err');
   if (state.gold < 500) return toast('Для создания клана нужно 500 🪙', 'clan_err');
   state.gold -= 500;
-  state.clan = { name, icon: ui.clanEmblem || '🦅', level: 1, xp: 0, members: 1, role: 'Глава клана', contrib: 20, donatedToday: 0, lastDay: todayStr() };
+  state.clan = { name, icon: ui.clanEmblem || 'resources/guild_badge.webp', level: 1, xp: 0, members: 1, role: 'Глава клана', contrib: 20, donatedToday: 0, lastDay: todayStr() };
   save(); render();
-  toast(`🛡️ Создан клан «${name}»!`, 'clan_create');
+  toast(`${gIcon('resources/guild_badge.webp', 'sm')} Создан клан «${name}»!`, 'clan_create');
 }
 function leaveClan() {
   if (!state.clan || !confirm(`Покинуть клан «${state.clan.name}»?`)) return;
@@ -1783,7 +1818,7 @@ function donateClan(key) {
     lvlUp++;
   }
   save(); render();
-  toast(`🛡️ Взнос принят! +${d.clanXp} XP клана, ${d.rewardText}${lvlUp ? ` · 🎉 Клан Ур.${state.clan.level}!` : ''}`, 'clan_don_' + key, 1);
+  toast(`${gIcon('resources/guild_badge.webp', 'sm')} Взнос принят! +${d.clanXp} XP клана, ${d.rewardText}${lvlUp ? ` · Клан Ур.${state.clan.level}!` : ''}`, 'clan_don_' + key, 1);
 }
 function buyClanShop(item) {
   if (!state.clan) return;
@@ -1801,7 +1836,6 @@ async function testResources() {
   addAccountXp(2000);
   state.energy = getMaxEnergy();
   state.energyTs = serverNow();
-  state.gems += 50;
   state.wood += 3000;
   state.scrolls += 300;
   state.ore += 160;
@@ -1831,6 +1865,7 @@ async function testResources() {
         const data = await res.json();
         if (typeof data.gold === 'number') state.gold = data.gold;
         if (typeof data.ingots === 'number') state.ingots = data.ingots;
+        if (typeof data.gems === 'number') state.gems = data.gems;
         if (typeof data._rev === 'number') state._rev = data._rev;
         if (data.runes) runesData = data.runes;
         if (towerData && typeof data.rune_shards === 'number') towerData.rune_shards = data.rune_shards;
@@ -1839,32 +1874,94 @@ async function testResources() {
       } else {
         state.gold += 5000000;
         state.ingots += 600;
+        state.gems += 5000;
         save();
       }
     } catch (e) {
       state.gold += 5000000;
       state.ingots += 600;
+      state.gems += 5000;
       save();
     }
   } else {
     state.gold += 5000000;
     state.ingots += 600;
+    state.gems += 5000;
     save();
   }
   if (enchantsData) enchantsData.ingots = state.ingots;
   render();
   if (!$('runeModal').hidden && openRuneModalId != null) openRuneModal(openRuneModalId);
-  toast(`${gIcon('resources/supply_box.webp', 'sm')} Тест-ресурсы: +5M 🪙, +10k оск. рун, +600 🟨, +2 000 XP, +50 крист., полная ⚡!`, 'test_res', 1);
+  toast(`${gIcon('resources/supply_box.webp', 'sm')} Тест-ресурсы: +5M 🪙, +10k оск. рун, +5 000 крист., +600 🟨, +2 000 XP, полная ⚡!`, 'test_res', 1);
 }
 
-function resetAll() {
-  if (!confirm('Сбросить весь прогресс к началу?')) return;
+async function resetAll() {
+  if (!confirm('Сбросить весь прогресс к началу? Будут сброшены уровень, вещи, чары, руны, таланты, башня и спутники.')) return;
+  clearTimeout(saveDebounceTimer);
+  saveDebounceTimer = null;
   if (replay) closeBattle(true);
   ui.cardId = null;
   ui.huntLootHtml = '';
-  state = defaultState();
-  save(true, true); render();
-  toast('Прогресс сброшен', 'reset_all');
+  ui.equipSlot = null;
+  openEnchantSlot = null;
+  lastPatrolLoot = null;
+  lastDigLoot = null;
+
+  const keepAvatarUrl = lordAvatarUrl();
+  const freshSave = defaultState();
+  if (keepAvatarUrl) freshSave.profile.avatar_url = keepAvatarUrl;
+
+  localStorage.removeItem(SAVE_KEY);
+  localStorage.removeItem('elven_legacy_v2');
+
+  lordEquip = { items: [], totals: { hp: 0, atk: 0, armor: 0, crit_pct: 0 } };
+  patrolData = null;
+  minesData = null;
+  lordTalents = null;
+  towerData = null;
+  towerBoard = null;
+  runesData = null;
+  enchantsData = null;
+  lordShowcase = null;
+  companionsData = null;
+  state = freshSave;
+
+  if (authToken && !isOfflineMode) {
+    try {
+      if (pushSavePromise) await pushSavePromise;
+      const res = await fetch('/api/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+        body: JSON.stringify({ initial_save: freshSave })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.detail || 'Не удалось сбросить прогресс на сервере', 'reset_err');
+        return;
+      }
+      syncServerTime(data.server_time_ms);
+      state = data.save_json ? normalizeSaveObj(data.save_json) : freshSave;
+      if (typeof data.avatar_url === 'string') state.profile.avatar_url = data.avatar_url;
+      if (data.equipment) lordEquip = data.equipment;
+      if (data.patrol) patrolData = data.patrol;
+      if (data.mines) minesData = data.mines;
+      if (data.talents) lordTalents = data.talents;
+      if (data.tower) towerData = data.tower;
+      if (data.runes) runesData = data.runes;
+      if (data.enchants) enchantsData = data.enchants;
+      if (data.companions) companionsData = data.companions;
+      if (data.showcase) lordShowcase = data.showcase;
+      try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    } catch (e) {
+      toast('Ошибка связи с сервером при сбросе', 'reset_err');
+      return;
+    }
+  } else {
+    save(true, true);
+  }
+  syncEnergy();
+  go('hero', 'equip');
+  toast('Весь прогресс полностью сброшен до Ур. 1', 'reset_all');
 }
 
 function regenOpponents() { genOpponents(); save(); render(); }
@@ -1879,9 +1976,10 @@ const ICON_PATHS = {
   scroll:   'resources/scroll_exp.webp',
   ore:      'resources/ore_iron.webp',
   heal:     'resources/potion_health.webp',
-  rage:     'resources/potion_mana.webp',
+  rage:     'battle/potion_rage.webp',
   bomb:     'talents/skill_fireball.webp',
   skin:     'battle/stone_skin.webp',
+  skull:    'battle/skull_ko.webp',
   key:      'resources/golden_key.webp',
   riftstone:'resources/rift_stone.webp',
   token:    'battle/arena_ticket.webp',
@@ -1917,8 +2015,39 @@ const ICON_PATHS = {
   supply:   'resources/supply_box.webp',
   star:     'battle/star_upgrade.webp'
 };
+const STAT_ICONS = {
+  hp:            'battle/hp.webp',
+  atk:           'battle/attack_swords.webp',
+  armor:         'battle/defense.webp',
+  crit:          'battle/target_crit.webp',
+  crit_dmg:      'battle/crit_spark.webp',
+  power:         'battle/power_lightning.webp',
+  execute:       'talents/skill_shadow_slash.webp',
+  evasion:       'talents/talent_swiftness.webp',
+  regen:         'talents/skill_healing_bloom.webp',
+  double_strike: 'battle/double_strike.webp',
+  thorns:        'battle/thorns_reflect.webp',
+  gold:          'resources/coins.webp',
+  bars:          'resources/gold_bars.webp',
+  crystals:      'resources/mana_crystals.webp',
+  shards:        'resources/rune_shards.webp',
+  xp:            'battle/xp_rune.webp',
+  energy:        'battle/stamina_potion.webp'
+};
+function renderStatIcon(key, valueText, opts) {
+  const rel = STAT_ICONS[key];
+  const title = (opts && opts.title) || '';
+  const ico = rel ? `<img class="stat-ico" src="/static/assets/icons/${rel}?v=10" alt=""${title ? ` title="${escHtml(title)}"` : ''}>` : '';
+  if (valueText == null || valueText === '') return ico;
+  const col = (opts && opts.color) ? ` style="color:${opts.color}"` : '';
+  return `<span class="inline-token"${col}${title ? ` title="${escHtml(title)}"` : ''}>${ico}${valueText}</span>`;
+}
+function clanEmblemHtml(icon, size) {
+  if (icon && icon.includes('.webp')) return gIcon(icon, size || 'sm');
+  return gIcon('resources/guild_badge.webp', size || 'sm');
+}
 function gIcon(rel, size, title) {
-  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=9" alt=""${title ? ` title="${title}"` : ''}>`;
+  return `<img class="game-icon ${size || 'sm'}" src="/static/assets/icons/${rel}?v=10" alt=""${title ? ` title="${title}"` : ''}>`;
 }
 function ic(name) {
   const path = ICON_PATHS[name];
@@ -1932,7 +2061,8 @@ const EMOJI_ICONS = [
   [/❄\uFE0F?/g, 'frost'], [/🔥/g, 'infernal'], [/☀\uFE0F?/g, 'ancient'], [/🔮/g, 'void'],
   [/⚔\uFE0F?/g, 'attack'], [/🛡\uFE0F?/g, 'shield'], [/👑/g, 'crown'], [/🔒/g, 'lock'],
   [/🏛\uFE0F?/g, 'market'], [/🏰/g, 'castle'], [/⭐/g, 'star'],
-  [/❤️?/g, 'hp'], [/🎯/g, 'crit'], [/💥/g, 'critdmg'], [/🎲/g, 'dice'], [/🏹/g, 'bow'], [/🌳/g, 'entwood'], [/🃏/g, 'card']
+  [/❤️?/g, 'hp'], [/🎯/g, 'crit'], [/💥/g, 'critdmg'], [/🎲/g, 'dice'], [/🏹/g, 'bow'], [/🌳/g, 'entwood'], [/🃏/g, 'card'],
+  [/💀/g, 'skull'], [/☠\uFE0F?/g, 'skull']
 ];
 function rich(html) {
   return String(html).split(/(<span class="(?:equip|raw)-ico">[^<]*<\/span>|<[^>]+>)/g).map((part, i) => {
@@ -1947,7 +2077,7 @@ function imgFallback(imgEl) {
   imgEl.onerror = null;
   const d = document.createElement('div');
   d.className = 'img-missing';
-  d.textContent = imgEl.dataset.cls === 'archers' ? '🏹' : '🌳';
+  d.innerHTML = imgEl.dataset.cls === 'archers' ? gIcon('resources/bow_elven.webp', 'md') : gIcon('resources/treant_wood.webp', 'md');
   imgEl.replaceWith(d);
 }
 function img(file, element, cls) {
@@ -2144,7 +2274,7 @@ function renderCitadel() {
 
   const rows = [
     {
-      id: 'campaign', icon: gIcon('battle/attack_swords.webp', 'md'), title: 'Поход (1 на 1)',
+      id: 'campaign', icon: gIcon('battle/campaign_waypoint.webp', 'md'), title: 'Поход (1 на 1)',
       sub: `20 глав дуэлей Лорда · Глав пройдено: ${chaptersClearedCount()}/20`,
       status: cl >= TOTAL_STAGES ? 'Все 20 глав!' : `Этап ${nsi.id}${nsi.boss ? ` ${bossIcon(nsi.foe.el, 'sm')}` : ''}`,
       badge: cl < TOTAL_STAGES && state.energy >= CAMPAIGN_ENERGY_COST ? '10⚡' : '', badgeCls: 'green'
@@ -2206,7 +2336,7 @@ function renderCitadel() {
   return `
     <div class="panel citadel-head">
       <div class="lord-banner clickable" onclick="go('hero','profile')" title="Открыть Профиль Героя">
-        <div class="lord-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
+        <div class="lord-ava lframe-${fr.id}">${renderLordAvatarHtml(av)}</div>
         <div style="flex:1;min-width:0">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
             <div>
@@ -2437,7 +2567,7 @@ function renderCampaign() {
           <span class="badge b-br" style="color:${ELEMENTS[si.foe.el].color}">T${si.foe.tier || 1}</span>
         </div>
         <div class="info">
-          <b>${done ? '✅ ' : (si.boss ? `${bossIcon(si.foe.el, 'sm')} ` : `${gIcon('battle/enemy_beast.webp', 'sm')} `)}${si.foe.name}</b> ${si.elite ? '<span class="elite-badge">Элита</span>' : ''} ${bossTag}
+          <b>${done ? '<span class="stage-done-dot" title="Пройдено">✓</span>' : (si.boss ? `${bossIcon(si.foe.el, 'sm')} ` : `${gIcon('battle/enemy_beast.webp', 'sm')} `)}${si.foe.name}</b> ${si.elite ? '<span class="elite-badge">Элита</span>' : ''} ${bossTag}
           <div style="margin:2px 0;display:flex;flex-wrap:wrap;gap:4px;align-items:center"><span class="el-trait-badge" style="color:${ELEMENTS[si.foe.el].color}">${elIcon(si.foe.el, 'sm')} ${ELEMENTS[si.foe.el].name} · ${foe.traitShort}</span>${foe.resilience ? `<span class="el-trait-badge" style="color:#7dd3fc">${gIcon('battle/shield_defense.webp', 'sm')} Стойк. ${Math.round(foe.resilience * 100)}%</span>` : ''}</div>
           ❤️ ${fmt(foe.maxHp)} · ⚔️ ${fmt(foe.atk)} · 🛡️ ${foe.armor} · Сила: <b style="color:${col}">${fmt(rec)}</b><br>
           Награда: <span class="inline-token">🪙 ${fmt(r.gold)}</span> · <span class="inline-token">${r.xp} ${gIcon('battle/xp_rune.webp', 'sm')}</span> · <span class="inline-token">🟨 ${si.boss ? (done ? 2 : r.ingots) : r.ingots}</span>
@@ -2612,7 +2742,7 @@ function renderCity() {
     },
     {
       sub: 'training',
-      icon: gIcon('battle/power_lightning.webp', 'lg'),
+      icon: gIcon('talents/mastery_seal.webp', 'lg'),
       title: 'Тренировка и Таланты',
       subTxt: 'Параметры Лорда и таланты отряда',
       status: `Ур. ${trLvls}`,
@@ -2638,7 +2768,7 @@ function renderCity() {
     },
     {
       sub: 'buildings',
-      icon: gIcon('battle/bld_market.webp', 'lg'),
+      icon: gIcon('battle/bld_barracks.webp', 'lg'),
       title: 'Постройки и Найм',
       subTxt: 'Древо Лучников, Роща и найм',
       status: `T1–T${maxTier}`,
@@ -2786,6 +2916,7 @@ async function buyEquipTier(slotKey, reqLevel) {
     state.gold = data.gold; state.ore = data.ore; state.ingots = data.ingots;
     lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     if (data.showcase) lordShowcase = data.showcase;
+    if (typeof data.avatar_url === 'string') state.profile.avatar_url = data.avatar_url;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     render();
     toast(`Куплен ${data.item.name}! Заточка +${data.item.enhance_level} сохранена.`, 'eq_buy_' + slotKey);
@@ -2944,10 +3075,10 @@ function renderCityBuildings() {
       <div class="u-body"><div class="u-name">${u.name}</div><div class="u-stats"><span class="inline-token">❤️ ${u.hp}</span> · <span class="inline-token">⚔️ ${u.atk}</span> · <span class="inline-token">🛡️ ${u.armor}</span></div>
       ${unlocked ? `<button class="btn" ${state.gold >= u.gold ? '' : 'disabled'} onclick="recruit('${u.id}')">${c ? 'Дубликат' : 'Нанять'} <span class="inline-token">(${fmt(u.gold)} 🪙)</span></button>` : `<button class="btn btn-ghost" style="margin:0;font-size:.68rem;padding:8px 5px" disabled>${lockReason}</button>`}</div></div>`;
   }).join('');
-  return `<div class="screen-head"><b>${gIcon('battle/bld_market.webp', 'md')} Постройки и Найм</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
+  return `<div class="screen-head"><b>${gIcon('battle/bld_barracks.webp', 'md')} Постройки и Найм</b><button class="btn btn-ghost btn-sm" style="margin:0" onclick="openCitySub(null)">← Город</button></div>
     <div class="local-res-bar">${pill('🌲', state.wood, 'Древесина')}${pill('🪙', state.gold, 'Золото')}</div>
     <div class="b-grid">${bl}</div>
-    <div class="muted" style="margin-bottom:8px">Побеждай боссов глав в «<span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} Походе</span>» для открытия новых воинов (T1–T${maxTier}). 🎲 При найме есть шанс выбить <b>🔵 Редкую</b>, <b>🟣 Эпическую</b>, <b>🟡 Легендарную</b> карту или <b>×2–×6 дубликатов</b>!</div>
+    <div class="muted" style="margin-bottom:8px">Побеждай боссов глав в «<span class="inline-token">${gIcon('battle/campaign_waypoint.webp', 'sm')} Походе</span>» для открытия новых воинов (T1–T${maxTier}). 🎲 При найме есть шанс выбить <b class="inline-token">${rarityDot(2)} Редкую</b>, <b class="inline-token">${rarityDot(3)} Эпическую</b>, <b class="inline-token">${rarityDot(4)} Легендарную</b> карту или <b>×2–×6 дубликатов</b>!</div>
     <div class="chips">${chips}</div><div class="units-grid">${grid}</div>`;
 }
 
@@ -3175,7 +3306,7 @@ function renderInventory() {
         <div class="inv-item">${gIcon('resources/potion_health.webp', 'md')}<div><b>${state.potions.heal}</b><div class="muted">Исцеление</div></div></div>
         <div class="inv-item">${gIcon('talents/skill_fireball.webp', 'md')}<div><b>${state.potions.bomb}</b><div class="muted">Огн. бомбы</div></div></div>
         <div class="inv-item">${gIcon('battle/stone_skin.webp', 'md')}<div><b>${state.potions.skin}</b><div class="muted">Кам. кожа</div></div></div>
-        <div class="inv-item">${gIcon('resources/potion_mana.webp', 'md')}<div><b>${state.potions.rage}</b><div class="muted">Ярость</div></div></div>
+        <div class="inv-item">${gIcon('battle/potion_rage.webp', 'md')}<div><b>${state.potions.rage}</b><div class="muted">Ярость</div></div></div>
         <div class="inv-item">${gIcon('resources/scroll_exp.webp', 'md')}<div><b>${state.scrolls}</b><div class="muted">Свитки опыта</div></div></div>
         <div class="inv-item">${gIcon('resources/ore_iron.webp', 'md')}<div><b>${state.ore}</b><div class="muted">Руда ламинир.</div></div></div>
         <div class="inv-item">${gIcon('resources/tree_pine.webp', 'md')}<div><b>${state.wood}</b><div class="muted">Древесина</div></div></div>
@@ -3217,7 +3348,7 @@ function renderHeroCustom() {
 
   return `
     <div class="panel" style="display:flex;align-items:center;gap:10px">
-      <div class="lord-ava lframe-${fr.id}" style="width:54px;height:54px">${img(av.file, av.el, av.cls)}</div>
+      <div class="lord-ava lframe-${fr.id}" style="width:54px;height:54px">${renderLordAvatarHtml(av)}</div>
       <div style="flex:1;min-width:0">
         <div class="inline-token" style="font-weight:800;font-size:.94rem">${gIcon('resources/lord_crown.webp', 'sm')} ${lordDisplayName()}</div>
         <div class="muted">${ttl.name} · Рамка: ${fr.name}</div>
@@ -3254,7 +3385,7 @@ function renderHeroProfile() {
   const av = lordAvatarObj(), fr = lordFrameObj(), ttl = lordTitleObj();
   return `
     <div class="panel" style="display:flex;align-items:center;gap:10px">
-      <div class="lord-ava lframe-${fr.id}" style="width:52px;height:52px">${img(av.file, av.el, av.cls)}</div>
+      <div class="lord-ava lframe-${fr.id}" style="width:52px;height:52px">${renderLordAvatarHtml(av)}</div>
       <div style="flex:1;min-width:0">
         <div class="inline-token" style="font-weight:800;font-size:.94rem">${gIcon('resources/lord_crown.webp', 'sm')} ${lordDisplayName()}</div>
         <div class="muted">${ttl.name} · Мощь Лорда: <b style="color:#e2e8f0">${fmt(lordPower())}</b></div>
@@ -3300,7 +3431,7 @@ const EQUIP_STAT_META = {
 function fmtEquipStat(type, val) {
   const m = EQUIP_STAT_META[type] || EQUIP_STAT_META.hp;
   const v = type === 'crit' ? Number(val).toFixed(1) : fmt(val);
-  return `<span class="inline-token">${gIcon(m.icon, 'sm')} +${v}${m.suf} ${m.label}</span>`;
+  return renderStatIcon(type in STAT_ICONS ? type : 'hp', `+${v}${m.suf}`, { title: m.label });
 }
 async function fetchEquipment() {
   if (!authToken) return;
@@ -3379,6 +3510,9 @@ function renderEquipment() {
     arena_rating: Number((state.arena && state.arena.rating) || 1000)
   };
   const ttl = lordTitleObj();
+  const clanInfo = (state.clan && state.clan.name)
+    ? { name: state.clan.name, role: state.clan.role || 'Участник' }
+    : (sc && sc.clan ? sc.clan : null);
   const sets = ((lordEquip && lordEquip.sets) || []).filter(s => s.equipped_count > 0);
   const activeSetItems = (sc && sc.active_sets) || sets
     .map(s => ({ name: s.name, color: s.color, equipped_count: s.equipped_count, bonuses: s.thresholds.filter(t => t.active).map(t => `${t.count}/14: ${t.label}`) }))
@@ -3388,13 +3522,17 @@ function renderEquipment() {
   const showcaseHtml = `
     <div class="showcase-card">
       <div class="showcase-head">
-        <div class="showcase-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
+        <button type="button" class="showcase-ava ava-editable lframe-${fr.id}" onclick="openAvatarModal()" title="Сменить аватар">
+          ${renderLordAvatarHtml(av)}
+          ${avaEditBadgeHtml()}
+        </button>
         <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;gap:5px">
             <b style="font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${lordDisplayName()}</b>
             <span class="b-lvl" style="padding:0 5px;font-size:.6rem">Ур. ${p.level}</span>
           </div>
           <div class="muted" style="font-size:.64rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${ttl.name}</div>
+          ${clanInfo ? `<div class="showcase-clan"><span class="inline-token">${gIcon('resources/guild_badge.webp', 'sm')} <b>${escHtml(clanInfo.name)}</b></span><span class="muted">· ${escHtml(clanInfo.role)}</span></div>` : ''}
           <div class="showcase-xp-bar"><i style="width:${xpPct}%"></i></div>
           <div class="showcase-ratings">
             <span class="inline-token">${gIcon('locations/tower.webp', 'sm')} Башня: <b>Эт. ${rat.tower_floor}</b></span>
@@ -3410,22 +3548,22 @@ function renderEquipment() {
       <div class="showcase-sources">
         <div class="showcase-src"><small>Шмот и база</small><b>${fmt(src.base_and_equip)}</b></div>
         <div class="showcase-src"><small>Сеты</small><b>+${fmt(src.sets)}</b></div>
-        <button type="button" class="showcase-src link" onclick="goForgeTab('enchant')">
-          <small>Чары (${esum.enchanted_count}/${esum.total_slots}) ›</small>
+        <div class="showcase-src">
+          <small>Чары (${esum.enchanted_count}/${esum.total_slots})</small>
           <b>+${fmt(src.enchants)}</b>
-        </button>
-        <button type="button" class="showcase-src link" onclick="goForgeTab('runes')">
-          <small>Руны (${rsum.used}/${rsum.total}) ›</small>
+        </div>
+        <div class="showcase-src">
+          <small>Руны (${rsum.used}/${rsum.total})</small>
           <b>+${fmt(src.runes)}</b>
-        </button>
+        </div>
         <div class="showcase-src" style="grid-column:span 2"><small>Спутники (Знамя · Маунты · Питомец)</small><b>+${fmt(src.companions || 0)}</b></div>
       </div>
 
       <div class="showcase-stats">
-        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/hp.webp', 'sm')} HP</span><b>${fmt(cs.hp)}</b></div>
-        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} Атака</span><b>${fmt(cs.atk)}</b></div>
-        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/defense.webp', 'sm')} Броня</span><b>${fmt(cs.armor)}</b></div>
-        <div class="showcase-stat"><span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} Крит</span><b>${Number(cs.crit_chance).toFixed(1)}%</b></div>
+        <div class="showcase-stat">${renderStatIcon('hp', 'HP', { title: 'Здоровье' })}<b>${fmt(cs.hp)}</b></div>
+        <div class="showcase-stat">${renderStatIcon('atk', 'Атака', { title: 'Атака' })}<b>${fmt(cs.atk)}</b></div>
+        <div class="showcase-stat">${renderStatIcon('armor', 'Броня', { title: 'Броня' })}<b>${fmt(cs.armor)}</b></div>
+        <div class="showcase-stat">${renderStatIcon('crit', 'Крит', { title: 'Шанс крита' })}<b>${Number(cs.crit_chance).toFixed(1)}%</b></div>
       </div>
 
       <details class="showcase-more" ${hasSpecRunes ? 'open' : ''}>
@@ -3434,10 +3572,10 @@ function renderEquipment() {
           <span style="font-size:.64rem;color:#6ee7b7">${activeSetItems.length ? `${activeSetItems.length} сет.` : 'развернуть'} ▾</span>
         </summary>
         <div class="showcase-spec-grid">
-          <div class="showcase-spec-pill"><span class="muted">Казнь (&lt;35% HP)</span><b style="color:${cs.execute > 0 ? '#fb7185' : '#64748b'}">${cs.execute}%</b></div>
-          <div class="showcase-spec-pill"><span class="muted">Двойной удар</span><b style="color:${cs.double_strike > 0 ? '#fde047' : '#64748b'}">${cs.double_strike}%</b></div>
-          <div class="showcase-spec-pill"><span class="muted">Уклонение</span><b style="color:${cs.evasion > 0 ? '#38bdf8' : '#64748b'}">${cs.evasion}%</b></div>
-          <div class="showcase-spec-pill"><span class="muted">Регенерация</span><b style="color:#4ade80">${cs.regen}%/ход</b></div>
+          <div class="showcase-spec-pill">${renderStatIcon('execute', '<span class="muted">Казнь</span>', { title: 'Казнь (<35% HP)' })}<b style="color:${cs.execute > 0 ? '#fb7185' : '#64748b'}">${cs.execute}%</b></div>
+          <div class="showcase-spec-pill">${renderStatIcon('double_strike', '<span class="muted">Дв. удар</span>', { title: 'Двойной удар' })}<b style="color:${cs.double_strike > 0 ? '#fde047' : '#64748b'}">${cs.double_strike}%</b></div>
+          <div class="showcase-spec-pill">${renderStatIcon('evasion', '<span class="muted">Уклонение</span>', { title: 'Уклонение' })}<b style="color:${cs.evasion > 0 ? '#38bdf8' : '#64748b'}">${cs.evasion}%</b></div>
+          <div class="showcase-spec-pill">${renderStatIcon('regen', '<span class="muted">Реген</span>', { title: 'Регенерация HP/ход' })}<b style="color:#4ade80">${cs.regen}%/ход</b></div>
         </div>
         ${activeSetItems.length ? `
           <div style="margin-top:6px;display:flex;flex-direction:column;gap:3px">
@@ -3446,63 +3584,48 @@ function renderEquipment() {
       </details>
     </div>`;
 
-  const setsHtml = sets.length ? `
-    <details class="panel equip-sets-box" style="margin-top:8px">
-      <summary style="cursor:pointer;font-weight:700;font-size:.8rem;display:flex;justify-content:space-between;align-items:center">
-        <span>Все сеты экипировки (${sets.reduce((n, s) => n + s.thresholds.filter(t => t.active).length, 0)} активн.)</span>
-        <span class="muted">развернуть ▾</span>
-      </summary>
-      <div style="margin-top:7px;display:flex;flex-direction:column;gap:6px">
-        ${sets.map(s => `
-          <div class="set-row">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:.75rem;margin-bottom:3px">
-              <b style="color:${s.color}">${s.name}</b>
-              <span class="muted"><b>${s.equipped_count}/14</b></span>
-            </div>
-            <div class="set-pills">${s.thresholds.map(th => `<span class="set-pill ${th.active ? 'active' : ''}">${th.count}/14: ${th.label}</span>`).join('')}</div>
-          </div>`).join('')}
-      </div>
-    </details>` : '';
   return `
     ${showcaseHtml}
     <div class="equip-doll">
       <div class="equip-col">${left.map(slotHtml).join('')}</div>
       <div class="equip-center">
-        <div class="equip-ava lframe-${fr.id}">${img(av.file, av.el, av.cls)}</div>
+        <button type="button" class="equip-ava ava-editable lframe-${fr.id}" onclick="openAvatarModal()" title="Сменить аватар">
+          ${renderLordAvatarHtml(av)}
+          ${avaEditBadgeHtml()}
+        </button>
         <div>
           <b style="font-size:.82rem;display:block">${lordDisplayName()}</b>
           <div class="muted" style="font-size:.64rem">${ttl.name}</div>
         </div>
         ${(() => {
           const eqC = (companionsData && companionsData.equipped) || {};
-          const slotBtn = (kind, subRoute, fallbackLabel, fallbackIcon) => {
+          const slotBtn = (kind, fallbackLabel, fallbackIcon) => {
             const it = eqC[kind];
             if (it) {
               return `
-                <button type="button" class="hero-special-slot equipped" style="border-color:${it.rarity_color}" onclick="setHeroSub('${subRoute}')">
+                <button type="button" class="hero-special-slot equipped" style="border-color:${it.rarity_color}" onclick="openCompanionViewModal('${kind}')">
                   ${gIcon(it.icon, 'sm')}
                   <span style="color:${it.rarity_color}">${escHtml(it.name.split(' ')[0])}</span>
                   <small>Ур.${it.level}</small>
                 </button>`;
             }
             return `
-              <button type="button" class="hero-special-slot" onclick="setHeroSub('${subRoute}')">
+              <button type="button" class="hero-special-slot" onclick="openCompanionViewModal('${kind}')">
                 ${gIcon(fallbackIcon, 'sm')}
                 <span>${fallbackLabel}</span>
-                <small>выбрать</small>
+                <small>просмотр</small>
               </button>`;
           };
           return `
             <div class="hero-special-slots">
-              ${slotBtn('banner', 'banners', 'Знамя', 'battle/war_banner.webp')}
-              ${slotBtn('mount', 'mounts', 'Маунт', 'resources/tree_pine.webp')}
-              ${slotBtn('pet', 'pets', 'Питомец', 'battle/enemy_beast.webp')}
+              ${slotBtn('banner', 'Знамя', 'battle/war_banner.webp')}
+              ${slotBtn('mount', 'Маунт', 'companions/mount_stag.webp')}
+              ${slotBtn('pet', 'Питомец', 'companions/pet_wisp.webp')}
             </div>`;
         })()}
       </div>
       <div class="equip-col">${right.map(slotHtml).join('')}</div>
-    </div>
-    ${setsHtml}`;
+    </div>`;
 }
 function openEquipModal(slotKey) {
   ui.equipSlot = slotKey;
@@ -3516,73 +3639,202 @@ function closeEquipModal() {
 function renderEquipModal() {
   const it = ((lordEquip && lordEquip.items) || []).find(x => x.slot_key === ui.equipSlot);
   if (!it) return closeEquipModal();
-  const enhMax = it.enhance_level >= 15;
-  const canEnh = !enhMax && state.gold >= it.enhance_cost.gold && state.ore >= it.enhance_cost.ore;
-  const canPol = state.gold >= it.polish_cost.gold && state.ingots >= it.polish_cost.ingots;
-
-  let pendHtml = '';
-  if (it.pending) {
-    const pd = Number(it.pending.power_delta || 0);
-    const deltaCls = pd > 0 ? 'pos' : (pd < 0 ? 'neg' : 'zero');
-    const deltaTxt = pd > 0 ? `+${fmt(pd)} Силы` : (pd < 0 ? `−${fmt(Math.abs(pd))} Силы` : '0 Силы');
-    const pendMainVal = it.pending.main_stat_val != null ? it.pending.main_stat_val : it.main_stat_val;
-    pendHtml = `
-      <div class="equip-compare">
-        <div class="equip-cmp-box ${pd < 0 ? 'better' : ''}">
-          <div class="muted"><b>Текущее · ${it.polish_pct}%</b></div>
-          <div style="font-size:.72rem">База: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b></div>
-          <div style="font-size:.72rem">Доп.: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></div>
-        </div>
-        <div class="equip-cmp-box new ${pd > 0 ? 'better' : ''}">
-          <div style="color:#7dd3fc"><b>Новое · ${it.pending.polish_pct}%</b></div>
-          <div style="font-size:.72rem">База: <b>${fmtEquipStat(it.main_stat_type, pendMainVal)}</b></div>
-          <div style="font-size:.72rem">Доп.: <b>${fmtEquipStat(it.pending.bonus_stat_type, it.pending.bonus_stat_val)}</b></div>
-        </div>
-      </div>
-      <div style="display:flex;justify-content:center;margin:6px 0">
-        <span class="pow-delta ${deltaCls}">${gIcon('battle/power_lightning.webp', 'sm')} ${deltaTxt}</span>
-      </div>
-      <div class="row">
-        <button type="button" class="btn btn-patrol-start" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', true)">✓ Принять</button>
-        <button type="button" class="btn tower-modal-close" style="margin:0" ${equipBusy ? 'disabled' : ''} onclick="applyPolishEquip('${it.slot_key}', false)">✕ Отклонить</button>
-      </div>`;
-  }
+  const es = lordEnchantSlotMap()[it.slot_key];
+  const setObj = ((lordEquip && lordEquip.sets) || []).find(s => s.key === (it.set_key || 'scout'));
+  const setLabel = setObj ? `<b style="color:${setObj.color}">${escHtml(setObj.name)}</b> <span class="muted">(${setObj.equipped_count}/14)</span>` : '<span class="muted">Нет</span>';
+  const enchLabel = (es && es.tier > 0)
+    ? `<b style="color:${es.rank_color}">${escHtml(es.rank_name)}</b> <span class="muted">(${renderStatIcon('hp', '+' + fmt(es.stats.hp))} · ${renderStatIcon('atk', '+' + fmt(es.stats.atk))} · ${renderStatIcon('armor', '+' + fmt(es.stats.armor))})</span>`
+    : '<span class="muted">Не зачарован</span>';
 
   $('equipBox').innerHTML = rich(`
-    <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
-      <div class="equip-slot" style="width:54px;height:54px;border-color:${it.rarity_color};cursor:default">
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+      <div class="equip-slot" style="width:54px;height:54px;border-color:${it.rarity_color};cursor:default;flex-shrink:0">
         <img class="equip-slot-img" src="/static/assets/icons/equipment/${it.slot_key}.webp?v=9" alt="${it.label}">
         <span class="equip-enh">+${it.enhance_level}</span>
       </div>
       <div style="flex:1;min-width:0">
-        <b style="font-size:.92rem">${it.name}</b>
-        <div class="inline-token" style="font-size:.72rem;color:${it.rarity_color};font-weight:700">${rarityDot(it.rarity || 1)} ${it.label} · ${it.rarity_name} (+${it.enhance_level}/15)</div>
+        <b style="font-size:.92rem;display:block">${escHtml(it.name)}</b>
+        <div class="inline-token" style="font-size:.72rem;color:${it.rarity_color};font-weight:700">${rarityDot(it.rarity || 1)} ${escHtml(it.label)} · ${escHtml(it.rarity_name)} (+${it.enhance_level}/15)</div>
       </div>
-      <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeEquipModal()">✕</button>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin:0;flex-shrink:0" onclick="closeEquipModal()">✕</button>
     </div>
 
-    <div class="panel" style="margin-bottom:8px;padding:9px">
-      <div style="font-size:.78rem;margin-bottom:4px">Итоговый стат вещи: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b>${it.base_main_stat_val != null ? ` <span class="muted">(чистая база: ${fmtEquipStat(it.main_stat_type, it.base_main_stat_val)})</span>` : ''}</div>
-      <div style="font-size:.78rem">Шлифовка <b>${it.polish_pct}%</b> · Доп. стат: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></div>
-      ${(() => {
-        const es = lordEnchantSlotMap()[it.slot_key];
-        if (!es || !es.tier) return '';
-        return `<div style="font-size:.73rem;margin-top:4px;color:${es.rank_color}">Зачарование слота: <b>${es.rank_name}</b> (+${fmt(es.stats.hp)} HP · +${fmt(es.stats.atk)} АТК · +${fmt(es.stats.armor)} Бр.)</div>`;
-      })()}
+    <div class="panel" style="margin-bottom:10px;padding:10px;display:flex;flex-direction:column;gap:5px;font-size:.76rem">
+      <div>База: <b>${fmtEquipStat(it.main_stat_type, it.main_stat_val)}</b>${it.base_main_stat_val != null ? ` <span class="muted">(чистая: ${fmtEquipStat(it.main_stat_type, it.base_main_stat_val)})</span>` : ''}</div>
+      <div>Шлифовка: <b>${it.polish_pct}%</b> · Доп.: <b>${fmtEquipStat(it.bonus_stat_type, it.bonus_stat_val)}</b></div>
+      <div>Зачарование слота: ${enchLabel}</div>
+      <div>Сет: ${setLabel}</div>
     </div>
 
-    <div class="panel" style="margin-bottom:8px;padding:9px">
-      <div class="b-head"><span>Заточка (+${it.enhance_level} / 15)</span><span class="muted">+5/+10/+15 → ранг</span></div>
-      ${enhMax
-        ? '<button type="button" class="btn btn-ghost" style="margin:0" disabled>МАКСИМАЛЬНАЯ ЗАТОЧКА (+15)</button>'
-        : `<button type="button" class="btn" ${canEnh && !equipBusy ? '' : 'disabled'} onclick="enhanceEquip('${it.slot_key}')">Заточить до +${it.enhance_level + 1} (<span class="inline-token">${fmt(it.enhance_cost.gold)} 🪙</span> + <span class="inline-token">${it.enhance_cost.ore} ⛏️</span>)</button>`}
-    </div>
-
-    <div class="panel" style="margin-bottom:0;padding:9px">
-      <div class="b-head"><span>Шлифовка качества (60–100%)</span><span class="muted">сейчас ${it.polish_pct}%</span></div>
-      ${pendHtml || `<button type="button" class="btn btn-gold" style="width:100%;margin:0" ${canPol && !equipBusy ? '' : 'disabled'} onclick="polishEquip('${it.slot_key}')">Шлифовать (<span class="inline-token">${fmt(it.polish_cost.gold)} 🪙</span> + <span class="inline-token">${it.polish_cost.ingots} 🟨</span>)</button>`}
-    </div>
+    <button type="button" class="btn btn-ghost" style="width:100%;margin:0" onclick="closeEquipModal()">Закрыть</button>
   `);
+}
+
+function openCompanionViewModal(kind) {
+  ui.compViewKind = kind;
+  $('compViewModal').hidden = false;
+  if (!companionsData && authToken) {
+    fetchCompanions().then(() => { if (!$('compViewModal').hidden) renderCompanionViewModal(kind); });
+  }
+  renderCompanionViewModal(kind);
+}
+function closeCompanionViewModal() {
+  ui.compViewKind = null;
+  $('compViewModal').hidden = true;
+}
+function renderCompanionViewModal(kind) {
+  const titles = { banner: 'Открытые знамёна', mount: 'Открытые маунты', pet: 'Открытые питомцы' };
+  const all = ((companionsData && companionsData.collections && companionsData.collections[kind]) || []);
+  const unlocked = all.filter(it => it.owned);
+
+  const bonusHtml = it => {
+    const s = it.stats || {};
+    if (kind === 'banner') {
+      return `<div style="font-size:.7rem;color:#e2e8f0;display:flex;flex-wrap:wrap;gap:3px 7px">${renderStatIcon('hp', '+' + (s.hp_pct || 0) + '%')} ${renderStatIcon('atk', '+' + (s.atk_pct || 0) + '%')} ${renderStatIcon('armor', '+' + (s.armor_pct || 0) + '%')}${s.boss_dmg_pct ? ` <span style="color:#fde047">+${s.boss_dmg_pct}% боссам</span>` : ''}</div>`;
+    }
+    if (kind === 'mount') {
+      const ps = it.passive || {};
+      return `
+        <div style="font-size:.7rem;color:#4ade80;display:flex;flex-wrap:wrap;gap:3px 7px"><span>Актив: +${s.loot_pct || 0}% зол./XP</span> ${renderStatIcon('hp', '+' + fmt(s.hp || 0))} ${renderStatIcon('atk', '+' + fmt(s.atk || 0))}${s.armor ? ' ' + renderStatIcon('armor', '+' + s.armor) : ''}</div>
+        <div style="font-size:.64rem;color:#94a3b8;display:flex;flex-wrap:wrap;gap:3px 7px"><span>Пассив:</span> ${renderStatIcon('hp', '+' + fmt(ps.hp || 0))} ${renderStatIcon('atk', '+' + fmt(ps.atk || 0))}${ps.armor ? ' ' + renderStatIcon('armor', '+' + ps.armor) : ''}</div>`;
+    }
+    const sk = it.skill || {};
+    const skParts = [];
+    if (sk.dmg_pct > 0) skParts.push(`${sk.aoe_dmg ? 'AoE-удар всем' : 'удар'} ${sk.dmg_pct}% ${renderStatIcon('atk')}${sk.armor_pen_pct ? ` (игнор ${sk.armor_pen_pct}% ${renderStatIcon('armor')})` : ''}`);
+    if (sk.heal_pct > 0) skParts.push(`${sk.aoe_heal ? 'AoE-лечение отряда' : 'лечение раненого'} ${sk.heal_pct}% ${renderStatIcon('hp')}`);
+    return `
+      <div style="font-size:.7rem;color:#e2e8f0;display:flex;flex-wrap:wrap;gap:3px 7px">${renderStatIcon('hp', '+' + fmt(s.hp || 0))} ${renderStatIcon('atk', '+' + fmt(s.atk || 0))}${s.armor ? ' ' + renderStatIcon('armor', '+' + s.armor) : ''}</div>
+      ${sk.name ? `<div style="font-size:.65rem;color:#c084fc">Навык (раз в 3 раунда) — <b>${escHtml(sk.name)}</b>: ${skParts.join(' + ')}</div>` : ''}`;
+  };
+
+  const listHtml = unlocked.length
+    ? `<div class="comp-view-list">${unlocked.map(it => {
+        const stars = '★'.repeat(Math.max(1, it.stars || 1));
+        return `
+          <div class="comp-view-row" style="border-color:${it.equipped ? '#10b981' : it.rarity_color}">
+            <div class="comp-ico" style="border-color:${it.rarity_color}">${gIcon(it.icon, 'md')}</div>
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <b style="font-size:.82rem;color:${it.rarity_color};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(it.name)}</b>
+                ${it.equipped ? '<span class="comp-view-badge">Надет</span>' : ''}
+              </div>
+              <div class="muted" style="font-size:.66rem;margin:1px 0 3px">${escHtml(it.rarity_name)} · Ур. ${it.level} <span style="color:#fde047">${stars}</span></div>
+              ${bonusHtml(it)}
+            </div>
+          </div>`;
+      }).join('')}</div>`
+    : '<div class="panel muted" style="text-align:center;margin-bottom:10px">Пока нет открытых</div>';
+
+  $('compViewBox').innerHTML = rich(`
+    <div class="modal-head" style="margin-bottom:8px">
+      <b>${titles[kind] || 'Коллекция'} (${unlocked.length})</b>
+      <button type="button" class="x-btn" onclick="closeCompanionViewModal()">✕</button>
+    </div>
+    ${listHtml}
+    <button type="button" class="btn btn-ghost" style="width:100%;margin:0" onclick="closeCompanionViewModal()">Закрыть</button>
+  `);
+}
+
+let avatarUploading = false;
+function openAvatarModal() {
+  $('avatarModal').hidden = false;
+  renderAvatarModal();
+}
+function closeAvatarModal() {
+  $('avatarModal').hidden = true;
+}
+function renderAvatarModal() {
+  const pr = lordProfile(), av = lordAvatarObj(), fr = lordFrameObj();
+  const hasCustom = !!lordAvatarUrl();
+  const presetsHtml = LORD_AVATARS.map(a =>
+    `<button type="button" class="avatar-opt ${!hasCustom && pr.avatar_id === a.id ? 'active' : ''}" title="${a.name}" ${avatarUploading ? 'disabled' : ''} onclick="selectPresetAvatar('${a.id}')">${img(a.file, a.el, a.cls)}</button>`
+  ).join('');
+
+  $('avatarBox').innerHTML = rich(`
+    <div class="modal-head" style="margin-bottom:8px">
+      <b>Смена аватара</b>
+      <button type="button" class="x-btn" onclick="closeAvatarModal()">✕</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
+      <div class="lord-ava lframe-${fr.id}" style="width:58px;height:58px;flex-shrink:0">${renderLordAvatarHtml(av)}</div>
+      <div style="flex:1;min-width:0">
+        <b style="font-size:.88rem;display:block">${lordDisplayName()}</b>
+        <div class="muted" style="font-size:.7rem">${hasCustom ? 'Загруженное фото' : `Портрет: ${av.name}`}</div>
+      </div>
+    </div>
+
+    <div class="avatar-upload-box">
+      <label class="avatar-file-label" for="avatarFileInput">
+        ${avatarUploading ? 'Загрузка фото...' : 'Загрузить своё фото'}
+      </label>
+      <input type="file" id="avatarFileInput" accept="image/png,image/jpeg,image/webp" style="display:none" ${avatarUploading ? 'disabled' : ''} onchange="uploadLordAvatar(this)">
+      <div class="muted" style="font-size:.64rem;margin-top:5px">PNG, JPG или WebP · до 2 МБ · авто-обрезка 256×256</div>
+    </div>
+
+    <div class="muted" style="margin:4px 0 6px;font-weight:700;font-size:.74rem">Готовые портреты</div>
+    <div class="avatar-grid" style="margin-bottom:10px">${presetsHtml}</div>
+
+    <button type="button" class="btn btn-ghost" style="width:100%;margin:0" onclick="closeAvatarModal()">Закрыть</button>
+  `);
+}
+async function selectPresetAvatar(id) {
+  if (avatarUploading) return;
+  state.profile.avatar_id = id;
+  state.profile.avatar_url = '';
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+  if (authToken) {
+    try {
+      await fetch('/api/profile/avatar/preset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
+        body: JSON.stringify({ avatar_id: id })
+      });
+    } catch (e) { }
+  }
+  save(true);
+  render();
+  if (!$('avatarModal').hidden) renderAvatarModal();
+  if (!$('profileModal').hidden) renderProfileModal();
+  toast('Портрет Лорда обновлён', 'ava_ok');
+}
+async function uploadLordAvatar(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) {
+    input.value = '';
+    return toast('Размер файла превышает 2 МБ', 'ava_err');
+  }
+  if (!authToken) {
+    input.value = '';
+    return toast('Войдите в аккаунт для загрузки фото', 'ava_err');
+  }
+  avatarUploading = true;
+  if (!$('avatarModal').hidden) renderAvatarModal();
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/profile/avatar/upload', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + authToken },
+      body: fd
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      toast(data.detail || 'Ошибка загрузки аватара', 'ava_err');
+      return;
+    }
+    state.profile.avatar_url = data.avatar_url || '';
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
+    toast('Аватар обновлён', 'ava_ok');
+    closeAvatarModal();
+  } catch (e) {
+    toast('Ошибка сети при загрузке аватара', 'ava_err');
+  } finally {
+    avatarUploading = false;
+    if (input) input.value = '';
+    render();
+    if (!$('avatarModal').hidden) renderAvatarModal();
+  }
 }
 async function flushSaveIfPending() {
   if (saveDebounceTimer) {
@@ -3613,6 +3865,7 @@ async function enhanceEquip(slotKey) {
     state.ore = data.ore;
     lordEquip = { items: data.items, totals: data.totals, sets: data.sets || [], shop_tiers: data.shop_tiers || [] };
     if (data.showcase) lordShowcase = data.showcase;
+    if (typeof data.avatar_url === 'string') state.profile.avatar_url = data.avatar_url;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     toast(data.promoted ? `Ранг повышен: ${data.item.name} → ${data.item.rarity_name}!` : `${data.item.name} заточен до +${data.item.enhance_level}`, 'eq_enh_' + slotKey, 1);
   } catch (e) {
@@ -3681,15 +3934,15 @@ function renderClans() {
   if (!state.clan) {
     const presets = PRESET_CLANS.map(c => `
       <div class="panel">
-        <div class="b-head"><span>${c.icon} ${c.name}</span><span class="b-lvl">Ур. ${c.level} · +${c.level * 4}% XP/🪙</span></div>
+        <div class="b-head" style="flex-wrap:wrap;gap:4px 6px"><span class="inline-token">${clanEmblemHtml(c.icon, 'sm')} ${c.name}</span><span class="b-lvl" style="white-space:nowrap">Ур. ${c.level} · +${c.level * 4}% XP/🪙</span></div>
         <div class="muted" style="margin-bottom:8px">${c.motto}<br>Участников: ${c.members}/25</div>
         <button class="btn" onclick="joinPresetClan('${c.id}')">Вступить в клан</button>
       </div>`).join('');
     const emblems = CLAN_EMBLEMS.map((e, i) =>
-      `<button class="emblem-btn ${ui.clanEmblem === e ? 'active' : ''}" onclick="pickClanEmblem(${i})">${e}</button>`
+      `<button class="emblem-btn ${ui.clanEmblem === e ? 'active' : ''}" onclick="pickClanEmblem(${i})">${clanEmblemHtml(e, 'sm')}</button>`
     ).join('');
     return `
-      <h2 class="sec">🛡️ Кланы Эльфов</h2>
+      <h2 class="sec"><span class="inline-token">${gIcon('resources/guild_badge.webp', 'md')} Кланы Эльфов</span></h2>
       <div class="panel muted">Вступи в клан или основай собственный, чтобы получать постоянный бонус к <b>Золоту и Опыту</b> во всех боях и делать ежедневные взносы!</div>
       <div class="b-grid">${presets}</div>
       <div class="panel">
@@ -3716,7 +3969,7 @@ function renderClans() {
   }).join('');
 
   return `
-    <h2 class="sec">🛡️ ${cl.icon} ${cl.name} <span class="muted">${cl.role}</span></h2>
+    <h2 class="sec"><span class="inline-token">${clanEmblemHtml(cl.icon, 'md')} ${cl.name}</span> <span class="muted">${cl.role}</span></h2>
     <div class="panel">
       <div class="b-head">
         <span>Уровень клана: <b>${cl.level}</b> (Участников: ${cl.members}/25)</span>
@@ -4664,8 +4917,22 @@ function formatTowerEventHtml(ev) {
   if (typeof ev === 'string') return escHtml(ev);
   if (ev.is_pet_skill) {
     const parts = [];
-    if (ev.pet_heal > 0) parts.push(`<span style="color:#4ade80">+${fmt(ev.pet_heal)} HP</span>`);
-    if (ev.damage > 0) parts.push(`<b>−${fmt(ev.damage)}</b> по ${escHtml(ev.target_name)}${ev.killed ? ' <b>☠</b>' : ''}`);
+    if (ev.pet_heal > 0) {
+      if (ev.aoe_heal) {
+        parts.push(`<span style="color:#4ade80">+${fmt(ev.pet_heal)} HP всем (${ev.healed_count || 1} союз.)</span>`);
+      } else {
+        const who = ev.healed_name ? ` (${escHtml(ev.healed_name)})` : '';
+        parts.push(`<span style="color:#4ade80">+${fmt(ev.pet_heal)} HP${who}</span>`);
+      }
+    }
+    if (ev.damage > 0) {
+      if (ev.aoe_dmg) {
+        const ko = ev.kills > 0 ? ` <span class="inline-token">${gIcon('battle/skull_ko.webp', 'sm')}${ev.kills > 1 ? '×' + ev.kills : ''}</span>` : '';
+        parts.push(`<b>−${fmt(ev.damage)}</b> по всем (${ev.hit_count || 1} цел.)${ko}`);
+      } else {
+        parts.push(`<b>−${fmt(ev.damage)}</b> по ${escHtml(ev.target_name)}${ev.killed ? ` ${gIcon('battle/skull_ko.webp', 'sm')}` : ''}`);
+      }
+    }
     return `<span style="color:#64748b">Р${ev.round}:</span> <span style="color:#c084fc;font-weight:700">★ ${escHtml(ev.attacker_name)}</span> (${escHtml(ev.pet_skill_name || 'Навык')}): ${parts.join(' · ')}`;
   }
   if (ev.is_evaded) {
@@ -4686,8 +4953,8 @@ function formatTowerEventHtml(ev) {
   if (ev.thorns_dmg > 0) {
     tags += ` <span class="inline-token">${gIcon('battle/thorns_reflect.webp', 'sm')}−${ev.thorns_dmg}</span>`;
   }
-  const ko = ev.killed ? ' <b>☠</b>' : '';
-  const atkKo = ev.attacker_killed ? ' <span style="color:#fca5a5">(пал от шипов ☠)</span>' : '';
+  const ko = ev.killed ? ` ${gIcon('battle/skull_ko.webp', 'sm')}` : '';
+  const atkKo = ev.attacker_killed ? ` <span class="inline-token" style="color:#fca5a5">(пал от шипов ${gIcon('battle/skull_ko.webp', 'sm')})</span>` : '';
   return `<span style="color:#64748b">Р${ev.round}:</span> <span style="color:${aCol};font-weight:700">${escHtml(ev.attacker_name)}</span> → <span style="color:${tCol}">${escHtml(ev.target_name)}</span> <b>−${fmt(ev.damage)}</b>${tags}${ko}${atkKo}`;
 }
 function startTowerReplay(data) {
@@ -4762,6 +5029,8 @@ function playNextTowerEvent() {
   const atk = B.byUid[ev.attacker_uid];
   if (tgt) tgt.hp = Math.max(0, Number(ev.target_hp));
   if (atk) atk.hp = Math.max(0, Number(ev.attacker_hp));
+  if (ev.target_hps) Object.entries(ev.target_hps).forEach(([u, hp]) => { if (B.byUid[u]) B.byUid[u].hp = Math.max(0, Number(hp)); });
+  if (ev.ally_hps) Object.entries(ev.ally_hps).forEach(([u, hp]) => { if (B.byUid[u]) B.byUid[u].hp = Math.max(0, Number(hp)); });
   B.lastFx = { attackerUid: ev.attacker_uid, targetUid: ev.target_uid, damage: ev.damage, isCrit: !!ev.is_crit };
   logLine(formatTowerEventHtml(ev));
   renderBattle();
@@ -5079,27 +5348,27 @@ function runeStoneSvg(runeType, color, lg) {
 function fmtRuneStatsShort(st) {
   if (!st) return '';
   return [
-    st.hp ? `+${fmt(st.hp)} HP` : '',
-    st.atk ? `+${fmt(st.atk)} АТК` : '',
-    st.armor ? `+${st.armor} Бр.` : '',
-    st.crit_pct ? `+${Number(st.crit_pct).toFixed(1)}% Кр.` : '',
-    st.execute_pct ? `+${Number(st.execute_pct).toFixed(1)}% Казнь` : '',
-    st.double_strike_pct ? `+${Number(st.double_strike_pct).toFixed(1)}% Дв.уд.` : '',
-    st.evasion_pct ? `+${Number(st.evasion_pct).toFixed(1)}% Укл.` : '',
-    st.regen_pct ? `+${Number(st.regen_pct).toFixed(1)}% Рег.` : ''
+    st.hp ? renderStatIcon('hp', `+${fmt(st.hp)}`, { title: 'HP' }) : '',
+    st.atk ? renderStatIcon('atk', `+${fmt(st.atk)}`, { title: 'Атака' }) : '',
+    st.armor ? renderStatIcon('armor', `+${st.armor}`, { title: 'Броня' }) : '',
+    st.crit_pct ? renderStatIcon('crit', `+${Number(st.crit_pct).toFixed(1)}%`, { title: 'Крит' }) : '',
+    st.execute_pct ? renderStatIcon('execute', `+${Number(st.execute_pct).toFixed(1)}%`, { color: '#fb7185', title: 'Казнь' }) : '',
+    st.double_strike_pct ? renderStatIcon('double_strike', `+${Number(st.double_strike_pct).toFixed(1)}%`, { color: '#fde047', title: 'Двойной удар' }) : '',
+    st.evasion_pct ? renderStatIcon('evasion', `+${Number(st.evasion_pct).toFixed(1)}%`, { color: '#38bdf8', title: 'Уклонение' }) : '',
+    st.regen_pct ? renderStatIcon('regen', `+${Number(st.regen_pct).toFixed(1)}%`, { color: '#4ade80', title: 'Регенерация' }) : ''
   ].filter(Boolean).join(' · ');
 }
 function fmtRuneStatsRich(st) {
   if (!st) return '<span class="muted">Нет бонусов</span>';
   const parts = [
-    st.hp ? `<span class="inline-token">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(st.hp)}</b></span>` : '',
-    st.atk ? `<span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(st.atk)}</b></span>` : '',
-    st.armor ? `<span class="inline-token">${gIcon('battle/defense.webp', 'sm')} <b>+${st.armor}</b></span>` : '',
-    st.crit_pct ? `<span class="inline-token">${gIcon('battle/target_crit.webp', 'sm')} <b>+${Number(st.crit_pct).toFixed(1)}%</b></span>` : '',
-    st.execute_pct ? `<span class="inline-token" style="color:#fb7185"><b>+${Number(st.execute_pct).toFixed(1)}% Казнь</b></span>` : '',
-    st.double_strike_pct ? `<span class="inline-token" style="color:#fde047">${gIcon('battle/double_strike.webp', 'sm')} <b>+${Number(st.double_strike_pct).toFixed(1)}%</b></span>` : '',
-    st.evasion_pct ? `<span class="inline-token" style="color:#38bdf8"><b>+${Number(st.evasion_pct).toFixed(1)}% Укл.</b></span>` : '',
-    st.regen_pct ? `<span class="inline-token" style="color:#4ade80"><b>+${Number(st.regen_pct).toFixed(1)}% Рег.</b></span>` : ''
+    st.hp ? renderStatIcon('hp', `<b>+${fmt(st.hp)}</b>`, { title: 'HP' }) : '',
+    st.atk ? renderStatIcon('atk', `<b>+${fmt(st.atk)}</b>`, { title: 'Атака' }) : '',
+    st.armor ? renderStatIcon('armor', `<b>+${st.armor}</b>`, { title: 'Броня' }) : '',
+    st.crit_pct ? renderStatIcon('crit', `<b>+${Number(st.crit_pct).toFixed(1)}%</b>`, { title: 'Крит' }) : '',
+    st.execute_pct ? renderStatIcon('execute', `<b>+${Number(st.execute_pct).toFixed(1)}%</b>`, { color: '#fb7185', title: 'Казнь' }) : '',
+    st.double_strike_pct ? renderStatIcon('double_strike', `<b>+${Number(st.double_strike_pct).toFixed(1)}%</b>`, { color: '#fde047', title: 'Двойной удар' }) : '',
+    st.evasion_pct ? renderStatIcon('evasion', `<b>+${Number(st.evasion_pct).toFixed(1)}%</b>`, { color: '#38bdf8', title: 'Уклонение' }) : '',
+    st.regen_pct ? renderStatIcon('regen', `<b>+${Number(st.regen_pct).toFixed(1)}%</b>`, { color: '#4ade80', title: 'Регенерация' }) : ''
   ].filter(Boolean);
   return parts.length ? parts.join(' ') : '<span class="muted">Нет бонусов</span>';
 }
@@ -5119,8 +5388,8 @@ function renderHeroCompanionPage(kind) {
   if (!companionsData && authToken) fetchCompanions(true);
   const meta = {
     banner: { title: 'Знамёна Лорда', sub: 'Армейские стяги: +% HP, Атака, Броня и урон по боссам', ico: 'battle/war_banner.webp' },
-    mount:  { title: 'Маунты',        sub: 'Добыча в Походе/Охоте + коллекционный пассив от всех открытых', ico: 'resources/tree_pine.webp' },
-    pet:    { title: 'Питомцы',       sub: 'Активный помощник: применяет боевой навык каждые 3 раунда', ico: 'battle/enemy_beast.webp' }
+    mount:  { title: 'Маунты',        sub: 'Добыча в Походе/Охоте + коллекционный пассив от всех открытых', ico: 'companions/mount_stag.webp' },
+    pet:    { title: 'Питомцы',       sub: 'Активный помощник: применяет боевой навык каждые 3 раунда', ico: 'companions/pet_wisp.webp' }
   }[kind];
   if (!companionsData) {
     return `<div class="screen-head"><b>${meta.title}</b><button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="setHeroSub('equip')">← Герой</button></div><div class="panel muted">Загрузка коллекции…</div>`;
@@ -5154,8 +5423,8 @@ function renderHeroCompanionPage(kind) {
     } else {
       const s = it.stats || {}, sk = it.skill || {};
       const skParts = [];
-      if (sk.dmg_pct > 0) skParts.push(`удар ${sk.dmg_pct}% АТК${sk.armor_pen_pct ? ` (игнор ${sk.armor_pen_pct}% бр.)` : ''}`);
-      if (sk.heal_pct > 0) skParts.push(`лечение ${sk.heal_pct}% HP`);
+      if (sk.dmg_pct > 0) skParts.push(`${sk.aoe_dmg ? 'AoE-удар всем' : 'удар'} ${sk.dmg_pct}% АТК${sk.armor_pen_pct ? ` (игнор ${sk.armor_pen_pct}% бр.)` : ''}`);
+      if (sk.heal_pct > 0) skParts.push(`${sk.aoe_heal ? 'AoE-лечение отряда' : 'лечение раненого'} ${sk.heal_pct}% HP`);
       descHtml = `
         <div style="font-size:.7rem;color:#e2e8f0">+${fmt(s.hp)} HP · +${fmt(s.atk)} АТК${s.armor ? ` · +${s.armor} Бр.` : ''}</div>
         <div style="font-size:.66rem;color:#c084fc">Навык (раз в 3 раунда) — <b>${escHtml(sk.name)}</b>: ${skParts.join(' + ')}</div>`;
@@ -5311,7 +5580,7 @@ function renderForgeEnchants() {
   const cardsHtml = slots.map(s => {
     const isMax = Number(s.tier) >= 10;
     const stTxt = s.tier > 0
-      ? `+${fmt(s.stats.hp)} HP · +${fmt(s.stats.atk)} АТК · +${fmt(s.stats.armor)} Бр.`
+      ? `${renderStatIcon('hp', '+' + fmt(s.stats.hp))} · ${renderStatIcon('atk', '+' + fmt(s.stats.atk))} · ${renderStatIcon('armor', '+' + fmt(s.stats.armor))}`
       : 'Нет бонусов (выберите ранг)';
     return `
       <div class="ench-card tier-${s.tier}" style="border-color:${s.tier > 0 ? s.rank_color + 'aa' : 'var(--border)'}">
@@ -5347,9 +5616,9 @@ function renderForgeEnchants() {
         <span class="muted" style="font-size:.66rem">Сохраняется при смене вещи</span>
       </div>
       <div style="font-size:.73rem;display:flex;flex-wrap:wrap;gap:5px 10px">
-        <span class="inline-token">${gIcon('battle/hp.webp', 'sm')} <b>+${fmt(tot.hp)} HP</b></span>
-        <span class="inline-token">${gIcon('battle/attack_swords.webp', 'sm')} <b>+${fmt(tot.atk)} АТК</b></span>
-        <span class="inline-token">${gIcon('battle/defense.webp', 'sm')} <b>+${fmt(tot.armor)} Бр.</b></span>
+        ${renderStatIcon('hp', `<b>+${fmt(tot.hp)}</b>`, { title: 'HP' })}
+        ${renderStatIcon('atk', `<b>+${fmt(tot.atk)}</b>`, { title: 'Атака' })}
+        ${renderStatIcon('armor', `<b>+${fmt(tot.armor)}</b>`, { title: 'Броня' })}
       </div>
     </div>
 
@@ -5402,14 +5671,14 @@ function renderEnchantSlotPage(slotKey) {
             <b style="font-size:.74rem;color:${r.color};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${r.tier}. ${r.name}</b>
           </div>
           ${(!isPassed && !isCurrent && deltaPow > 0) ? `<div style="font-size:.61rem;color:#4ade80;font-weight:700">+${fmt(deltaPow)} Силы</div>` : ''}
-          <div style="font-size:.63rem;color:#cbd5e1;margin-top:2px">+${fmt(r.hp)} HP · +${fmt(r.atk)} АТК · +${fmt(r.armor)} Бр.</div>
+          <div style="font-size:.63rem;color:#cbd5e1;margin-top:2px;display:flex;flex-wrap:wrap;gap:2px 5px">${renderStatIcon('hp', '+' + fmt(r.hp))} ${renderStatIcon('atk', '+' + fmt(r.atk))} ${renderStatIcon('armor', '+' + fmt(r.armor))}</div>
         </div>
         ${btnHtml}
       </div>`;
   }).join('');
 
   const curBonusTxt = curTier > 0
-    ? `+${fmt(slot.stats.hp)} HP · +${fmt(slot.stats.atk)} АТК · +${fmt(slot.stats.armor)} Бр.`
+    ? `${renderStatIcon('hp', '+' + fmt(slot.stats.hp))} · ${renderStatIcon('atk', '+' + fmt(slot.stats.atk))} · ${renderStatIcon('armor', '+' + fmt(slot.stats.armor))}`
     : 'Слот ещё не зачарован';
 
   return `
@@ -5456,7 +5725,7 @@ async function upgradeSlotEnchant(slotKey, targetTier) {
     const rankObj = (enchantsData.ranks || []).find(r => r.tier === data.upgraded_to);
     const rName = rankObj ? rankObj.name : `Ранг ${data.upgraded_to}`;
     if (data.is_crit) {
-      toast(`✨ Крит! Получен бонусный ранг → ${rName} (+${fmt(data.delta_power || 0)} Силы)`, 'ench_crit', 1);
+      toast(`${gIcon('battle/crit_spark.webp', 'sm')} Крит! Получен бонусный ранг → ${rName} (+${fmt(data.delta_power || 0)} Силы)`, 'ench_crit', 1);
       const tEl = document.querySelector('#toasts .toast:last-child');
       if (tEl) tEl.classList.add('ench-crit-toast');
     } else {
@@ -5529,7 +5798,7 @@ function renderHeroRunes() {
   }
   const rd = runesData;
   const shards = Number(rd.rune_shards || 0);
-  const cfg = rd.config || { craft_cost_1: 10, craft_cost_5: 50, max_level: 10 };
+  const cfg = rd.config || { craft_cost_1: 10, craft_cost_10: 100, craft_cost_100: 1000, max_level: 10 };
   const tot = rd.totals || { hp: 0, atk: 0, armor: 0, crit_pct: 0 };
   const sockets = rd.sockets || [];
   const rawInv = rd.inventory || [];
@@ -5602,8 +5871,12 @@ function renderHeroRunes() {
         </button>`).join('')}</div>`
     : `<div class="muted" style="text-align:center;padding:10px 4px">${rawInv.length ? 'Нет рун выбранной редкости.' : 'Инвентарь рун пуст. Создай руну за Рунные осколки из Башни!'}</div>`;
 
-  const can1 = shards >= cfg.craft_cost_1 && !runeBusy;
-  const can5 = shards >= cfg.craft_cost_5 && !runeBusy;
+  const cost1 = Number(cfg.craft_cost_1 || 10);
+  const cost10 = Number(cfg.craft_cost_10 || cost1 * 10);
+  const cost100 = Number(cfg.craft_cost_100 || cost1 * 100);
+  const can1 = shards >= cost1 && !runeBusy;
+  const can10 = shards >= cost10 && !runeBusy;
+  const can100 = shards >= cost100 && !runeBusy;
 
   const mergeGroups = getRuneMergeGroups(rawInv);
   const totalTriples = mergeGroups.reduce((sum, g) => sum + g.triples, 0);
@@ -5635,11 +5908,17 @@ function renderHeroRunes() {
       </div>
       <div class="muted" style="font-size:.63rem;margin-bottom:4px">Миф. и Древ. — только слиянием · ${cfg.late_unlocked ? '<span style="color:#4ade80">Лейт-руны (Казнь, Буря, Тень, Исток) открыты!</span>' : `Лейт-руны открываются с Ур. ${cfg.late_unlock_level || 40}`}</div>
       <div class="rune-craft-row">
-        <button type="button" class="btn btn-patrol-start btn-sm" style="margin:0" ${can1 ? '' : 'disabled'} onclick="craftRunes(1)">
-          <span class="inline-token">Создать руну (${cfg.craft_cost_1} ${gIcon('resources/rune_shards.webp', 'sm')})</span>
+        <button type="button" class="btn btn-patrol-start btn-sm rune-craft-btn" style="margin:0" ${can1 ? '' : 'disabled'} onclick="craftRunes(1)">
+          <b>Создать ×1</b>
+          <small class="inline-token">${fmt(cost1)} ${gIcon('resources/rune_shards.webp', 'sm')}</small>
         </button>
-        <button type="button" class="btn btn-gold btn-sm" style="margin:0" ${can5 ? '' : 'disabled'} onclick="craftRunes(5)">
-          <span class="inline-token">×5 (${cfg.craft_cost_5} ${gIcon('resources/rune_shards.webp', 'sm')})</span>
+        <button type="button" class="btn btn-gold btn-sm rune-craft-btn" style="margin:0" ${can10 ? '' : 'disabled'} onclick="craftRunes(10)">
+          <b>×10</b>
+          <small class="inline-token">${fmt(cost10)} ${gIcon('resources/rune_shards.webp', 'sm')}</small>
+        </button>
+        <button type="button" class="btn btn-gold btn-sm rune-craft-btn" style="margin:0" ${can100 ? '' : 'disabled'} onclick="craftRunes(100)">
+          <b>×100</b>
+          <small class="inline-token">${fmt(cost100)} ${gIcon('resources/rune_shards.webp', 'sm')}</small>
         </button>
       </div>
     </div>
@@ -5773,7 +6052,42 @@ function openRuneModal(runeId, selectedSocketOverride) {
   `);
   $('runeModal').hidden = false;
 }
-function openCraftedRunesModal(crafted) {
+function openCraftedRunesModal(crafted, summary) {
+  const total = (summary && summary.total) || (crafted || []).length;
+  const rarMeta = [
+    ['ancient', 'Древ.', '#2dd4bf'],
+    ['mythic', 'Миф.', '#f43f5e'],
+    ['legendary', 'Лег.', '#facc15'],
+    ['epic', 'Эпич.', '#c084fc'],
+    ['rare', 'Редк.', '#38bdf8'],
+    ['common', 'Обыч.', '#94a3b8']
+  ];
+  const typeNames = Object.assign({
+    fury: 'Ярость', titan: 'Титан', bastion: 'Бастион', falcon: 'Сокол',
+    might: 'Мощь', guardian: 'Стойкость',
+    execute: 'Казнь', double_strike: 'Буря', evasion: 'Тень', regen: 'Исток'
+  }, (runesData && runesData.config && runesData.config.type_names) || {}, (summary && summary.type_names) || {});
+
+  let summaryHtml = '';
+  if (summary && total > 1) {
+    const byRar = summary.by_rarity || {};
+    const rarPills = rarMeta
+      .filter(([k]) => (byRar[k] || 0) > 0)
+      .map(([k, lbl, col]) => `<span class="rune-sum-pill" style="border-color:${col};color:${col}"><b>${lbl}:</b> ${byRar[k]}</span>`)
+      .join('');
+    const byType = summary.by_type || {};
+    const typePills = Object.entries(byType)
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, v]) => `<span class="rune-sum-type">${typeNames[k] || k} ×${v}</span>`)
+      .join('');
+    summaryHtml = `
+      <div class="rune-summary-box">
+        <div class="rune-summary-pills">${rarPills}</div>
+        <div class="rune-summary-types">${typePills}</div>
+      </div>
+      <div class="muted" style="font-size:.66rem;text-align:left;margin-bottom:5px">Лучшие из выкованных (топ-${(crafted || []).length}):</div>`;
+  }
+
   const listHtml = (crafted || []).map(r => `
     <div style="display:flex;align-items:center;gap:8px;background:#0a0e17;border:1.5px solid ${r.rarity_color};border-radius:9px;padding:7px 9px;text-align:left">
       ${runeStoneSvg(r.rune_type, r.rarity_color, false)}
@@ -5785,28 +6099,30 @@ function openCraftedRunesModal(crafted) {
     </div>`).join('');
   $('runeModalBox').innerHTML = rich(`
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-      <b class="inline-token">${gIcon('resources/rune_shards.webp', 'sm')} Выкованы руны (${crafted.length})</b>
+      <b class="inline-token">${gIcon('resources/rune_shards.webp', 'sm')} Выковано рун: ${fmt(total)}</b>
       <button type="button" class="btn btn-ghost btn-sm" style="margin:0" onclick="closeRuneModal()">✕</button>
     </div>
-    <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">${listHtml}</div>
+    ${summaryHtml}
+    <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;max-height:44vh;overflow-y:auto">${listHtml}</div>
     <button type="button" class="btn btn-patrol-start" style="margin:0" onclick="closeRuneModal()">Отлично</button>
   `);
   $('runeModal').hidden = false;
 }
 async function craftRunes(count) {
   if (!authToken || runeBusy) return;
+  const cnt = (count === 100 ? 100 : (count === 10 ? 10 : 1));
   runeBusy = true; render();
   try {
     const res = await fetch('/api/runes/craft', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + authToken },
-      body: JSON.stringify({ count: count === 5 ? 5 : 1 })
+      body: JSON.stringify({ count: cnt })
     });
     const data = await res.json();
     if (!res.ok) return toast(data.detail || 'Не удалось выковать руну', 'rn_cr_err');
     runesData = data.state;
     if (towerData) towerData.rune_shards = runesData.rune_shards;
-    openCraftedRunesModal(data.crafted || []);
+    openCraftedRunesModal(data.crafted || [], data.summary || null);
   } catch (e) { toast('Ошибка связи с сервером', 'rn_net'); }
   finally { runeBusy = false; render(); }
 }
@@ -6103,10 +6419,7 @@ function saveLordName() {
   toast(`👑 Имя обновлено: ${val}`, 'prof_name');
 }
 function setLordAvatar(id) {
-  state.profile.avatar_id = id;
-  save(true);
-  render();
-  if (!$('profileModal').hidden) renderProfileModal();
+  selectPresetAvatar(id);
 }
 function setLordFrame(id) {
   state.profile.frame_id = id;
@@ -6143,7 +6456,7 @@ function renderProfileModal() {
   $('profileBox').innerHTML = rich(`
     <div class="modal-head"><b>👑 Профиль Лорда</b><button type="button" class="x-btn" onclick="closeProfileModal()">✕</button></div>
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px">
-      <div class="lord-ava lframe-${fr.id}" style="width:58px;height:58px">${img(av.file, av.el, av.cls)}</div>
+      <div class="lord-ava lframe-${fr.id}" style="width:58px;height:58px">${renderLordAvatarHtml(av)}</div>
       <div style="flex:1;min-width:0">
         <div style="font-weight:800;font-size:.98rem">👑 ${lordDisplayName()}</div>
         <div class="muted">${ttl.name} · Уровень ${state.player.level}</div>
@@ -6170,14 +6483,14 @@ function renderProfileModal() {
     <div class="muted" style="margin:6px 0 4px;font-weight:700">Сводная статистика</div>
     <div class="prof-stats">
       <span>👑 Уровень Лорда: <b>${state.player.level}</b></span>
-      <span>💪 Общая сила: <b>${fmt(lordPower() + squadPower())}</b></span>
-      <span>🗺️ Глава Похода: <b>${currentCampaignChapter() + 1} / 20</b></span>
+      <span>${renderStatIcon('power', 'Общая сила:')} <b>${fmt(lordPower() + squadPower())}</b></span>
+      <span class="inline-token">${gIcon('battle/campaign_waypoint.webp', 'sm')} Глава Похода: <b>${currentCampaignChapter() + 1} / 20</b></span>
       <span>⭐ Звёзд карточек: <b>${totalCardStarsCount()}</b></span>
       <span>⚔️ Побед в боях: <b>${state.stats.wins || 0}</b></span>
       <span>🏆 Кубки Арены: <b>${state.trophies}</b></span>
     </div>
     <div class="sticky-save-bar">
-      <button type="button" class="btn" onclick="saveProfileAndClose()">💾 Сохранить и закрыть</button>
+      <button type="button" class="btn" onclick="saveProfileAndClose()">Сохранить и закрыть</button>
     </div>
   `);
 }
@@ -6210,15 +6523,15 @@ function renderAuthModal() {
   const hasLocal = !!getLocalSaveRaw();
   $('authBox').innerHTML = rich(`
     <div class="auth-title">
-      <h2>🌿 Наследие Эльфов</h2>
+      <h2 class="inline-token" style="justify-content:center">${gIcon('resources/lord_crown.webp', 'sm')} Наследие Эльфов</h2>
       <div class="muted">Rift Awakening · Серверное сохранение</div>
     </div>
     <div class="sub-tabs">
       <button type="button" class="sub-tab ${!isReg ? 'active' : ''}" onclick="authUi.mode='login';authUi.err='';renderAuthModal()">Вход</button>
       <button type="button" class="sub-tab ${isReg ? 'active' : ''}" onclick="authUi.mode='register';authUi.err='';renderAuthModal()">Регистрация</button>
     </div>
-    ${isReg && hasLocal ? `<div class="auth-notice">💾 <b>Найден локальный прогресс</b> — он будет автоматически перенесён в ваш новый аккаунт!</div>` : ''}
-    ${authUi.err ? `<div class="auth-err">⚠️ ${authUi.err}</div>` : ''}
+    ${isReg && hasLocal ? `<div class="auth-notice"><b>Найден локальный прогресс</b> — он будет автоматически перенесён в ваш новый аккаунт!</div>` : ''}
+    ${authUi.err ? `<div class="auth-err">${authUi.err}</div>` : ''}
     <form onsubmit="submitAuth(event)">
       <div class="auth-field">
         <label for="authUser">Имя Лорда (3–20 символов)</label>
@@ -6229,7 +6542,7 @@ function renderAuthModal() {
         <input class="auth-input" id="authPass" type="password" minlength="4" required autocomplete="${isReg ? 'new-password' : 'current-password'}" placeholder="••••">
       </div>
       <button class="btn ${isReg ? 'btn-gold' : ''}" style="margin-top:6px" type="submit" ${authUi.busy ? 'disabled' : ''}>
-        ${authUi.busy ? 'Подключение...' : (isReg ? '⚔️ Создать аккаунт и начать' : '🔑 Войти в Цитадель')}
+        ${authUi.busy ? 'Подключение...' : (isReg ? '⚔️ Создать аккаунт и начать' : 'Войти в Цитадель')}
       </button>
     </form>
   `);
@@ -6304,6 +6617,7 @@ async function submitAuth(e) {
     if (data.companions) companionsData = data.companions;
     else fetchCompanions();
     if (data.showcase) lordShowcase = data.showcase;
+    if (typeof data.avatar_url === 'string') state.profile.avatar_url = data.avatar_url;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (err) { }
     $('authModal').hidden = true;
     authUi.busy = false;
@@ -6387,6 +6701,7 @@ async function bootGame() {
     if (data.companions) companionsData = data.companions;
     else fetchCompanions();
     if (data.showcase) lordShowcase = data.showcase;
+    if (typeof data.avatar_url === 'string') state.profile.avatar_url = data.avatar_url;
     try { localStorage.setItem(SAVE_KEY, JSON.stringify(state)); } catch (e) { }
     syncEnergy();
     restoreRouteState();

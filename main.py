@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import io
 import json
 import math
 import random
@@ -10,19 +11,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from PIL import Image, ImageOps
 from pydantic import BaseModel
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 UNITS_DIR = STATIC_DIR / "assets" / "units"
+AVATARS_DIR = STATIC_DIR / "uploads" / "avatars"
 DB_PATH = BASE_DIR / "game.db"
 
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 UNITS_DIR.mkdir(parents=True, exist_ok=True)
+AVATARS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def utc_now_iso() -> str:
@@ -60,6 +64,9 @@ def init_db() -> None:
             )
             """
         )
+        ucols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "avatar_url" not in ucols:
+            conn.execute("ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS sessions (
@@ -1556,6 +1563,7 @@ async def register(payload: RegisterPayload):
         "token": token,
         "user_id": user_id,
         "username": username,
+        "avatar_url": "",
         "lord_level": lord_lvl,
         "total_power": total_power,
         "save_json": save_obj,
@@ -1605,6 +1613,7 @@ async def login(payload: LoginPayload):
         "token": token,
         "user_id": user["id"],
         "username": user["username"],
+        "avatar_url": str(user["avatar_url"] or ""),
         "lord_level": user["lord_level"],
         "total_power": user["total_power"],
         "save_json": save_obj,
@@ -1646,6 +1655,7 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
     return {
         "user_id": user["id"],
         "username": user["username"],
+        "avatar_url": str(user["avatar_url"] or ""),
         "lord_level": user["lord_level"],
         "total_power": user["total_power"],
         "save_json": save_obj,
@@ -1661,6 +1671,199 @@ async def me(user: sqlite3.Row = Depends(get_current_user)):
         "energy_meta": en_meta,
         "server_time_ms": now_ms,
     }
+
+
+USER_RESET_CHILD_TABLES = (
+    "lord_equipment",
+    "patrol_state",
+    "user_reagents",
+    "user_mines",
+    "user_dig_state",
+    "user_arena_state",
+    "user_tower_state",
+    "user_runes",
+    "user_slot_enchants",
+    "user_companions",
+    "lord_talents",
+)
+
+
+class ResetProgressPayload(BaseModel):
+    initial_save: Optional[dict[str, Any]] = None
+
+
+@app.post("/api/reset")
+async def reset_progress(
+    payload: Optional[ResetProgressPayload] = None,
+    user: sqlite3.Row = Depends(get_current_user),
+):
+    """Полный атомарный сброс прогресса игрока во всех таблицах БД до состояния нового аккаунта Ур. 1."""
+    now_iso = utc_now_iso()
+    now_ms = utc_now_ms()
+    avatar_url = str(user["avatar_url"] or "")
+
+    save_obj: Optional[dict[str, Any]] = None
+    if payload and isinstance(payload.initial_save, dict):
+        save_obj = dict(payload.initial_save)
+        save_obj["player"] = {"level": 1, "xp": 0}
+        save_obj["training"] = {"stamina": 0, "hp": 0, "atk": 0, "armor": 0, "crit": 0}
+        save_obj["lord_talents"] = {}
+        save_obj["clan"] = None
+        save_obj["arena"] = {"rating": 1000, "wins": 0, "losses": 0}
+        prof = save_obj.get("profile")
+        if not isinstance(prof, dict):
+            prof = {}
+            save_obj["profile"] = prof
+        prof["avatar_url"] = avatar_url
+        save_obj["_rev"] = 1
+
+    with get_db() as conn:
+        for tbl in USER_RESET_CHILD_TABLES:
+            conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user["id"],))
+
+        en_meta = sync_energy_state(save_obj, 1, now_ms)
+        sync_arena_state(conn, user["id"], save_obj)
+        save_text = json.dumps(save_obj, ensure_ascii=False) if save_obj is not None else None
+        conn.execute(
+            """
+            UPDATE users
+            SET lord_level = 1, total_power = 0, save_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (save_text, now_iso, user["id"]),
+        )
+
+        # Переинициализация всех стартовых записей теми же функциями, что при регистрации нового игрока
+        equip_payload = get_user_equipment_payload(conn, user["id"], save_obj or {}, 1)
+        patrol_payload = get_patrol_payload(conn, user["id"], save_obj, 1)
+        mines_payload = get_mines_payload(conn, user["id"], save_obj, 1)
+        talents_payload = get_lord_talents_payload(conn, user["id"], save_obj, 1)
+        tower_payload = get_tower_state_payload(conn, user["id"], save_obj, 1)
+        runes_payload = get_user_runes_payload(conn, user["id"], save_obj, 1)
+        enchants_payload = get_user_enchants_payload(conn, user["id"], save_obj, 1)
+        companions_payload = get_user_companions_payload(conn, user["id"], save_obj, 1)
+        total_pow = _update_user_lord_total_power(conn, user["id"], save_obj or {}, 1)
+        showcase = build_lord_showcase(conn, user["id"], save_obj or {}, 1)
+        conn.commit()
+
+    return {
+        "ok": True,
+        "user_id": user["id"],
+        "username": user["username"],
+        "avatar_url": avatar_url,
+        "lord_level": 1,
+        "total_power": total_pow,
+        "save_json": save_obj,
+        "equipment": equip_payload,
+        "patrol": patrol_payload,
+        "mines": mines_payload,
+        "talents": talents_payload,
+        "tower": tower_payload,
+        "runes": runes_payload,
+        "enchants": enchants_payload,
+        "companions": companions_payload,
+        "showcase": showcase,
+        "energy_meta": en_meta,
+        "server_time_ms": now_ms,
+    }
+
+
+AVATAR_MAX_BYTES = 2 * 1024 * 1024
+AVATAR_ALLOWED_MIME = {"image/png", "image/jpeg", "image/jpg", "image/webp"}
+
+
+class AvatarPresetPayload(BaseModel):
+    avatar_id: str
+
+
+@app.post("/api/profile/avatar/upload")
+async def upload_profile_avatar(
+    file: UploadFile = File(...),
+    user: sqlite3.Row = Depends(get_current_user),
+):
+    ctype = (file.content_type or "").lower().strip()
+    if ctype and ctype not in AVATAR_ALLOWED_MIME:
+        raise HTTPException(status_code=400, detail="Поддерживаются только PNG, JPG или WebP")
+    raw = await file.read(AVATAR_MAX_BYTES + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="Пустой файл изображения")
+    if len(raw) > AVATAR_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="Размер фото не должен превышать 2 МБ")
+
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGBA")
+            if im.mode == "RGBA":
+                bg = Image.new("RGB", im.size, (10, 14, 23))
+                bg.paste(im, mask=im.split()[3])
+                im = bg
+            else:
+                im = im.convert("RGB")
+            square = ImageOps.fit(im, (256, 256), method=Image.Resampling.LANCZOS)
+            out_path = AVATARS_DIR / f"{user['id']}.webp"
+            square.save(out_path, format="WEBP", quality=88, method=6)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Не удалось обработать изображение")
+
+    ts = utc_now_ms()
+    avatar_url = f"/static/uploads/avatars/{user['id']}.webp?t={ts}"
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        row = conn.execute("SELECT save_json FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(row["save_json"]) if (row and row["save_json"]) else None
+        if isinstance(save_obj, dict):
+            prof = save_obj.get("profile")
+            if not isinstance(prof, dict):
+                prof = {}
+                save_obj["profile"] = prof
+            prof["avatar_url"] = avatar_url
+            conn.execute(
+                "UPDATE users SET avatar_url = ?, save_json = ?, updated_at = ? WHERE id = ?",
+                (avatar_url, json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE users SET avatar_url = ?, updated_at = ? WHERE id = ?",
+                (avatar_url, now_iso, user["id"]),
+            )
+        conn.commit()
+    return {"ok": True, "avatar_url": avatar_url}
+
+
+@app.post("/api/profile/avatar/preset")
+async def set_profile_avatar_preset(
+    payload: AvatarPresetPayload,
+    user: sqlite3.Row = Depends(get_current_user),
+):
+    avatar_id = (payload.avatar_id or "").strip()[:48]
+    if not avatar_id:
+        raise HTTPException(status_code=400, detail="Укажите пресет аватара")
+    now_iso = utc_now_iso()
+    with get_db() as conn:
+        row = conn.execute("SELECT save_json FROM users WHERE id = ?", (user["id"],)).fetchone()
+        save_obj = json.loads(row["save_json"]) if (row and row["save_json"]) else None
+        if isinstance(save_obj, dict):
+            prof = save_obj.get("profile")
+            if not isinstance(prof, dict):
+                prof = {}
+                save_obj["profile"] = prof
+            prof["avatar_id"] = avatar_id
+            prof["avatar_url"] = ""
+            conn.execute(
+                "UPDATE users SET avatar_url = '', save_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(save_obj, ensure_ascii=False), now_iso, user["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE users SET avatar_url = '', updated_at = ? WHERE id = ?",
+                (now_iso, user["id"]),
+            )
+        conn.commit()
+    return {"ok": True, "avatar_id": avatar_id, "avatar_url": ""}
 
 
 @app.post("/api/save")
@@ -3175,45 +3378,87 @@ def run_tower_battle(allies: list[dict[str, Any]], enemies: list[dict[str, Any]]
                 pskill = f.get("pet_skill")
                 if pskill and rnd % 3 == 0 and f["hp"] > 0:
                     foes_pet = alive_list(opp_group)
+                    mates_pet = alive_list(group)
                     if foes_pet:
-                        pt = foes_pet[0]
                         pet_dmg = 0
                         pet_heal = 0
-                        if float(pskill.get("heal_pct") or 0) > 0:
-                            before_h = f["hp"]
-                            f["hp"] = min(float(f["max_hp"]), f["hp"] + f["max_hp"] * (float(pskill["heal_pct"]) / 100.0))
-                            pet_heal = int(round(f["hp"] - before_h))
+                        hit_count = 0
+                        kills_count = 0
+                        healed_count = 0
+                        healed_name = ""
+                        aoe_dmg = bool(pskill.get("aoe_dmg"))
+                        aoe_heal = bool(pskill.get("aoe_heal"))
+                        target_hps: dict[str, int] = {}
+                        ally_hps: dict[str, int] = {}
+
+                        if float(pskill.get("heal_pct") or 0) > 0 and mates_pet:
+                            hpct = float(pskill["heal_pct"]) / 100.0
+                            if aoe_heal:
+                                for m in mates_pet:
+                                    before_h = m["hp"]
+                                    m["hp"] = min(float(m["max_hp"]), m["hp"] + m["max_hp"] * hpct)
+                                    h_delta = int(round(m["hp"] - before_h))
+                                    pet_heal += h_delta
+                                    healed_count += 1
+                                    ally_hps[m["uid"]] = int(round(m["hp"]))
+                            else:
+                                # Соло-хил: лечит самого раненого живого союзника
+                                ht = min(mates_pet, key=lambda m: m["hp"] / max(1.0, float(m["max_hp"])))
+                                before_h = ht["hp"]
+                                ht["hp"] = min(float(ht["max_hp"]), ht["hp"] + ht["max_hp"] * hpct)
+                                pet_heal = int(round(ht["hp"] - before_h))
+                                healed_count = 1
+                                healed_name = ht["name"]
+                                ally_hps[ht["uid"]] = int(round(ht["hp"]))
+
+                        primary_tgt = foes_pet[0]
                         if float(pskill.get("dmg_pct") or 0) > 0:
                             pen = min(0.95, float(pskill.get("armor_pen") or 0.0))
-                            raw_pd = f["atk"] * (float(pskill["dmg_pct"]) / 100.0)
-                            raw_pd *= 100.0 / (100.0 + pt["armor"] * (1.0 - pen))
-                            pet_dmg = max(1, int(round(raw_pd)))
-                            pt["hp"] = max(0.0, pt["hp"] - pet_dmg)
+                            dmg_targets = foes_pet if aoe_dmg else [primary_tgt]
+                            for dt in dmg_targets:
+                                raw_pd = f["atk"] * (float(pskill["dmg_pct"]) / 100.0)
+                                raw_pd *= 100.0 / (100.0 + dt["armor"] * (1.0 - pen))
+                                one_dmg = max(1, int(round(raw_pd)))
+                                dt["hp"] = max(0.0, dt["hp"] - one_dmg)
+                                pet_dmg += one_dmg
+                                hit_count += 1
+                                if dt["hp"] <= 0:
+                                    kills_count += 1
+                                target_hps[dt["uid"]] = int(round(dt["hp"]))
                             if side == "a":
                                 total_ally_dmg += pet_dmg
                             else:
                                 total_enemy_dmg += pet_dmg
+
                         events.append({
                             "round": rnd,
                             "attacker_uid": f["uid"],
                             "attacker_name": pskill.get("pet_name") or "Питомец",
                             "attacker_side": att_side,
-                            "target_uid": pt["uid"],
-                            "target_name": pt["name"],
+                            "target_uid": primary_tgt["uid"],
+                            "target_name": primary_tgt["name"],
                             "target_side": tgt_side,
                             "damage": pet_dmg,
                             "pet_heal": pet_heal,
                             "pet_skill_name": pskill.get("skill_name") or "Навык питомца",
                             "is_pet_skill": True,
+                            "aoe_dmg": aoe_dmg,
+                            "aoe_heal": aoe_heal,
+                            "hit_count": hit_count,
+                            "kills": kills_count,
+                            "healed_count": healed_count,
+                            "healed_name": healed_name,
+                            "target_hps": target_hps,
+                            "ally_hps": ally_hps,
                             "is_crit": False,
                             "is_supercrit": False,
                             "is_double": False,
                             "is_evaded": False,
                             "is_execute": False,
-                            "killed": pt["hp"] <= 0,
+                            "killed": kills_count > 0,
                             "reflect": 0,
                             "attacker_hp": int(round(f["hp"])),
-                            "target_hp": int(round(pt["hp"])),
+                            "target_hp": int(round(primary_tgt["hp"])),
                         })
                 # Основные удары (1 + double_shot лучников) + доп. удар от Руны Бури (55% урона)
                 shot_mults = [1.0]
@@ -3866,6 +4111,15 @@ def build_lord_showcase(
     tower_floor = int(trow["tower_max_floor"] or 0)
     arena_rating = int((save_obj.get("arena") or {}).get("rating") or 1000)
 
+    clan_raw = save_obj.get("clan") if isinstance(save_obj, dict) else None
+    clan_info = None
+    if isinstance(clan_raw, dict) and str(clan_raw.get("name") or "").strip():
+        clan_info = {
+            "name": str(clan_raw.get("name")).strip(),
+            "role": str(clan_raw.get("role") or "Участник").strip(),
+            "level": max(1, int(clan_raw.get("level") or 1)),
+        }
+
     active_sets = []
     for s in (sets_payload or []):
         act = [th for th in (s.get("thresholds") or []) if th.get("active")]
@@ -3914,6 +4168,7 @@ def build_lord_showcase(
             "tower_floor": tower_floor,
             "arena_rating": arena_rating,
         },
+        "clan": clan_info,
         "active_sets": active_sets,
     }
 
@@ -3973,6 +4228,9 @@ def get_user_runes_payload(
         "config": {
             "craft_cost_1": RUNE_CRAFT_SHARDS_COST,
             "craft_cost_5": RUNE_CRAFT_SHARDS_COST * 5,
+            "craft_cost_10": RUNE_CRAFT_SHARDS_COST * 10,
+            "craft_cost_100": RUNE_CRAFT_SHARDS_COST * 100,
+            "type_names": {k: RUNE_TYPES[k]["short"] for k in RUNE_TYPE_ORDER},
             "max_level": RUNE_MAX_LEVEL,
             "socket_unlock_levels": RUNE_SOCKET_UNLOCK_LVLS,
             "late_unlock_level": RUNE_LATE_UNLOCK_LVL,
@@ -3999,7 +4257,9 @@ async def api_runes_state(user: sqlite3.Row = Depends(get_current_user)):
 
 @app.post("/api/runes/craft")
 async def api_runes_craft(payload: RuneCraftPayload, user: sqlite3.Row = Depends(get_current_user)):
-    cnt = 5 if int(payload.count or 1) == 5 else 1
+    cnt = int(payload.count or 1)
+    if cnt not in (1, 5, 10, 100):
+        raise HTTPException(status_code=400, detail="Допустимое количество ковки: 1, 10 или 100")
     cost_shards = RUNE_CRAFT_SHARDS_COST * cnt
     now_iso = utc_now_iso()
 
@@ -4009,7 +4269,11 @@ async def api_runes_craft(payload: RuneCraftPayload, user: sqlite3.Row = Depends
         trow = ensure_tower_state(conn, user["id"])
         cur_shards = int(trow["rune_shards"] or 0)
         if cur_shards < cost_shards:
-            raise HTTPException(status_code=400, detail=f"Недостаточно Рунных осколков (нужно {cost_shards})")
+            missing = cost_shards - cur_shards
+            raise HTTPException(
+                status_code=400,
+                detail=f"Недостаточно Рунных осколков: нужно {cost_shards}, не хватает {missing}",
+            )
 
         conn.execute(
             "UPDATE user_tower_state SET rune_shards = ? WHERE user_id = ?",
@@ -4017,23 +4281,37 @@ async def api_runes_craft(payload: RuneCraftPayload, user: sqlite3.Row = Depends
         )
         lord_lvl = max(1, int((save_obj.get("player") or {}).get("level") or (urow["lord_level"] if urow else 1)))
         craft_pool = RUNE_TYPE_ORDER if lord_lvl >= RUNE_LATE_UNLOCK_LVL else RUNE_BASE_TYPES
-        crafted_ids = []
+        by_rarity: dict[str, int] = {r: 0 for r in RUNE_RARITY_ORDER}
+        by_type: dict[str, int] = {}
+        crafted_ids: list[int] = []
         for _ in range(cnt):
             rtype = random.choice(craft_pool)
             rar = _roll_rune_rarity()
+            by_rarity[rar] = by_rarity.get(rar, 0) + 1
+            by_type[rtype] = by_type.get(rtype, 0) + 1
             cur = conn.execute(
                 "INSERT INTO user_runes (user_id, rune_type, rarity, level, socket_index, created_at) VALUES (?, ?, ?, 1, NULL, ?)",
                 (user["id"], rtype, rar, now_iso),
             )
-            crafted_ids.append(cur.lastrowid)
+            crafted_ids.append(int(cur.lastrowid))
 
         placeholders = ",".join("?" for _ in crafted_ids)
         crows = conn.execute(f"SELECT * FROM user_runes WHERE id IN ({placeholders})", crafted_ids).fetchall()
-        crafted = [serialize_rune(r) for r in crows]
-        new_state = get_user_runes_payload(conn, user["id"], save_obj, urow["lord_level"] if urow else 1)
+        all_crafted = [serialize_rune(r) for r in crows]
+        all_crafted.sort(key=lambda x: (-int(x.get("rarity_rank") or 0), -int(x.get("id") or 0)))
+        top_runes = all_crafted[:12]
+        summary = {
+            "total": cnt,
+            "cost_shards": cost_shards,
+            "by_rarity": by_rarity,
+            "by_type": by_type,
+            "type_names": {k: RUNE_TYPES[k]["short"] for k in RUNE_TYPE_ORDER},
+            "top_runes": top_runes,
+        }
+        new_state = get_user_runes_payload(conn, user["id"], save_obj, lord_lvl)
         conn.commit()
 
-    return {"ok": True, "crafted": crafted, "state": new_state}
+    return {"ok": True, "crafted": top_runes, "summary": summary, "state": new_state}
 
 
 @app.post("/api/runes/equip")
@@ -4578,10 +4856,11 @@ async def api_enchants_upgrade(payload: EnchantUpgradePayload, user: sqlite3.Row
 
 @app.post("/api/dev/grant_test_resources")
 async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_user)):
-    """Атомарная выдача серверных тест-ресурсов (+10 000 rune_shards, +5 000 000 gold, +600 ingots)."""
+    """Атомарная выдача серверных тест-ресурсов (+10 000 rune_shards, +5 000 000 gold, +600 ingots, +5 000 gems)."""
     grant_shards = 10000
     grant_gold = 5000000
     grant_ingots = 600
+    grant_gems = 5000
     now_iso = utc_now_iso()
     with get_db() as conn:
         urow = conn.execute("SELECT save_json, lord_level FROM users WHERE id = ?", (user["id"],)).fetchone()
@@ -4595,8 +4874,10 @@ async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_u
         )
         new_gold = int(save_obj.get("gold") or 0) + grant_gold
         new_ingots = int(save_obj.get("ingots") or 0) + grant_ingots
+        new_gems = int(save_obj.get("gems") or 0) + grant_gems
         save_obj["gold"] = new_gold
         save_obj["ingots"] = new_ingots
+        save_obj["gems"] = new_gems
         save_obj["_rev"] = int(save_obj.get("_rev") or 0) + 1
         conn.execute(
             "UPDATE users SET save_json = ?, updated_at = ? WHERE id = ?",
@@ -4606,9 +4887,10 @@ async def api_dev_grant_test_resources(user: sqlite3.Row = Depends(get_current_u
         conn.commit()
     return {
         "ok": True,
-        "granted": {"gold": grant_gold, "rune_shards": grant_shards, "ingots": grant_ingots},
+        "granted": {"gold": grant_gold, "rune_shards": grant_shards, "ingots": grant_ingots, "gems": grant_gems},
         "gold": new_gold,
         "ingots": new_ingots,
+        "gems": new_gems,
         "rune_shards": new_shards,
         "_rev": save_obj["_rev"],
         "runes": new_runes,
@@ -4628,24 +4910,24 @@ COMPANION_RARITY_META = {
 COMPANION_CATALOG: dict[str, list[dict[str, Any]]] = {
     "banner": [
         {"key": "banner_grove",     "name": "Стяг Рощи",            "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "hp_pct": 3.0,  "atk_pct": 2.0,  "armor_pct": 2.0,  "boss_dmg_pct": 0.0,  "icon": "battle/war_banner.webp"},
-        {"key": "banner_hunt",      "name": "Знамя Охотников",      "rarity": "rare",      "starter": False, "unlock": {"gold": 15000, "ingots": 0},    "hp_pct": 4.0,  "atk_pct": 5.0,  "armor_pct": 3.0,  "boss_dmg_pct": 0.0,  "icon": "battle/attack_swords.webp"},
-        {"key": "banner_citadel",   "name": "Штандарт Цитадели",    "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 120},  "hp_pct": 7.0,  "atk_pct": 5.0,  "armor_pct": 7.0,  "boss_dmg_pct": 4.0,  "icon": "battle/shield_defense.webp"},
-        {"key": "banner_sun",       "name": "Стяг Золотого Солнца", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 450},  "hp_pct": 10.0, "atk_pct": 9.0,  "armor_pct": 8.0,  "boss_dmg_pct": 8.0,  "icon": "resources/lord_crown.webp"},
-        {"key": "banner_worldtree", "name": "Знамя Миродрева",      "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1200}, "hp_pct": 14.0, "atk_pct": 13.0, "armor_pct": 12.0, "boss_dmg_pct": 15.0, "icon": "battle/power_lightning.webp"},
+        {"key": "banner_hunt",      "name": "Знамя Охотников",      "rarity": "rare",      "starter": False, "unlock": {"gold": 15000, "ingots": 0},    "hp_pct": 4.0,  "atk_pct": 5.0,  "armor_pct": 3.0,  "boss_dmg_pct": 0.0,  "icon": "companions/banner_hunt.webp"},
+        {"key": "banner_citadel",   "name": "Штандарт Цитадели",    "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 120},  "hp_pct": 7.0,  "atk_pct": 5.0,  "armor_pct": 7.0,  "boss_dmg_pct": 4.0,  "icon": "companions/banner_citadel.webp"},
+        {"key": "banner_sun",       "name": "Стяг Золотого Солнца", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 450},  "hp_pct": 10.0, "atk_pct": 9.0,  "armor_pct": 8.0,  "boss_dmg_pct": 8.0,  "icon": "companions/banner_sun.webp"},
+        {"key": "banner_worldtree", "name": "Знамя Миродрева",      "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1200}, "hp_pct": 14.0, "atk_pct": 13.0, "armor_pct": 12.0, "boss_dmg_pct": 15.0, "icon": "companions/banner_worldtree.webp"},
     ],
     "mount": [
-        {"key": "mount_stag",    "name": "Лесной Олень",       "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "loot_pct": 5.0,  "hp": 60,  "atk": 8,  "armor": 5,  "p_hp": 30,  "p_atk": 4,  "p_armor": 2,  "icon": "resources/tree_pine.webp"},
-        {"key": "mount_wolf",    "name": "Лютоволк Сумрака",   "rarity": "rare",      "starter": False, "unlock": {"gold": 18000, "ingots": 0},    "loot_pct": 9.0,  "hp": 110, "atk": 18, "armor": 9,  "p_hp": 55,  "p_atk": 9,  "p_armor": 5,  "icon": "battle/enemy_beast.webp"},
-        {"key": "mount_panther", "name": "Теневая Пантера",    "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 150},  "loot_pct": 14.0, "hp": 190, "atk": 32, "armor": 15, "p_hp": 95,  "p_atk": 16, "p_armor": 8,  "icon": "battle/speed_x2.webp"},
-        {"key": "mount_griffin", "name": "Королевский Грифон", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 500},  "loot_pct": 20.0, "hp": 320, "atk": 55, "armor": 28, "p_hp": 160, "p_atk": 28, "p_armor": 14, "icon": "battle/lord_vip.webp"},
-        {"key": "mount_dragon",  "name": "Изумрудный Дрейк",   "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1400}, "loot_pct": 28.0, "hp": 520, "atk": 90, "armor": 48, "p_hp": 260, "p_atk": 45, "p_armor": 24, "icon": "resources/boss_void.webp"},
+        {"key": "mount_stag",    "name": "Лесной Олень",       "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "loot_pct": 5.0,  "hp": 60,  "atk": 8,  "armor": 5,  "p_hp": 30,  "p_atk": 4,  "p_armor": 2,  "icon": "companions/mount_stag.webp"},
+        {"key": "mount_wolf",    "name": "Лютоволк Сумрака",   "rarity": "rare",      "starter": False, "unlock": {"gold": 18000, "ingots": 0},    "loot_pct": 9.0,  "hp": 110, "atk": 18, "armor": 9,  "p_hp": 55,  "p_atk": 9,  "p_armor": 5,  "icon": "companions/mount_wolf.webp"},
+        {"key": "mount_panther", "name": "Теневая Пантера",    "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 150},  "loot_pct": 14.0, "hp": 190, "atk": 32, "armor": 15, "p_hp": 95,  "p_atk": 16, "p_armor": 8,  "icon": "companions/mount_panther.webp"},
+        {"key": "mount_griffin", "name": "Королевский Грифон", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 500},  "loot_pct": 20.0, "hp": 320, "atk": 55, "armor": 28, "p_hp": 160, "p_atk": 28, "p_armor": 14, "icon": "companions/mount_griffin.webp"},
+        {"key": "mount_dragon",  "name": "Изумрудный Дрейк",   "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1400}, "loot_pct": 28.0, "hp": 520, "atk": 90, "armor": 48, "p_hp": 260, "p_atk": 45, "p_armor": 24, "icon": "companions/mount_dragon.webp"},
     ],
     "pet": [
-        {"key": "pet_wisp",    "name": "Светляк Рощи",    "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "hp": 50,  "atk": 6,  "armor": 4,  "skill_name": "Исцеление Рощи", "heal_pct": 10.0, "dmg_pct": 0.0,   "armor_pen": 0.0,  "icon": "battle/hp.webp"},
-        {"key": "pet_owl",     "name": "Лунная Сова",     "rarity": "rare",      "starter": False, "unlock": {"gold": 18000, "ingots": 0},    "hp": 80,  "atk": 14, "armor": 6,  "skill_name": "Взор Луны",      "heal_pct": 0.0,  "dmg_pct": 115.0, "armor_pen": 0.40, "icon": "battle/target_crit.webp"},
-        {"key": "pet_golem",   "name": "Дух-Хранитель",   "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 150},  "hp": 160, "atk": 14, "armor": 18, "skill_name": "Каменный щит",   "heal_pct": 8.0,  "dmg_pct": 95.0,  "armor_pen": 0.25, "icon": "battle/stone_skin.webp"},
-        {"key": "pet_phoenix", "name": "Огненный Феникс", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 500},  "hp": 220, "atk": 42, "armor": 15, "skill_name": "Пламя Феникса",  "heal_pct": 0.0,  "dmg_pct": 145.0, "armor_pen": 0.60, "icon": "resources/boss_fire.webp"},
-        {"key": "pet_wyrm",    "name": "Древний Змей",    "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1400}, "hp": 380, "atk": 70, "armor": 30, "skill_name": "Ярость Бездны",  "heal_pct": 10.0, "dmg_pct": 175.0, "armor_pen": 0.75, "icon": "resources/boss_frost.webp"},
+        {"key": "pet_wisp",    "name": "Светляк Рощи",    "rarity": "common",    "starter": True,  "unlock": {"gold": 0,     "ingots": 0},    "hp": 50,  "atk": 6,  "armor": 4,  "skill_name": "Исцеление Рощи", "heal_pct": 10.0, "dmg_pct": 0.0,   "armor_pen": 0.0,  "aoe_dmg": False, "aoe_heal": False, "icon": "companions/pet_wisp.webp"},
+        {"key": "pet_owl",     "name": "Лунная Сова",     "rarity": "rare",      "starter": False, "unlock": {"gold": 18000, "ingots": 0},    "hp": 80,  "atk": 14, "armor": 6,  "skill_name": "Взор Луны",      "heal_pct": 0.0,  "dmg_pct": 115.0, "armor_pen": 0.40, "aoe_dmg": False, "aoe_heal": False, "icon": "companions/pet_owl.webp"},
+        {"key": "pet_golem",   "name": "Дух-Хранитель",   "rarity": "epic",      "starter": False, "unlock": {"gold": 0,     "ingots": 150},  "hp": 160, "atk": 14, "armor": 18, "skill_name": "Каменный щит",   "heal_pct": 6.0,  "dmg_pct": 95.0,  "armor_pen": 0.25, "aoe_dmg": False, "aoe_heal": True,  "icon": "companions/pet_golem.webp"},
+        {"key": "pet_phoenix", "name": "Огненный Феникс", "rarity": "legendary", "starter": False, "unlock": {"gold": 0,     "ingots": 500},  "hp": 220, "atk": 42, "armor": 15, "skill_name": "Пламя Феникса",  "heal_pct": 0.0,  "dmg_pct": 75.0,  "armor_pen": 0.50, "aoe_dmg": True,  "aoe_heal": False, "icon": "companions/pet_phoenix.webp"},
+        {"key": "pet_wyrm",    "name": "Древний Змей",    "rarity": "mythic",    "starter": False, "unlock": {"gold": 0,     "ingots": 1400}, "hp": 380, "atk": 70, "armor": 30, "skill_name": "Ярость Бездны",  "heal_pct": 7.0,  "dmg_pct": 90.0,  "armor_pen": 0.65, "aoe_dmg": True,  "aoe_heal": True,  "icon": "companions/pet_wyrm.webp"},
     ],
 }
 COMPANION_BY_KEY: dict[tuple[str, str], dict[str, Any]] = {
@@ -4761,6 +5043,8 @@ def get_user_companions_totals(conn: sqlite3.Connection, user_id: int) -> dict[s
                 "heal_pct": round(cfg["heal_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["heal_pct"] > 0 else 0.0,
                 "dmg_pct": round(cfg["dmg_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["dmg_pct"] > 0 else 0.0,
                 "armor_pen": float(cfg["armor_pen"]),
+                "aoe_dmg": bool(cfg.get("aoe_dmg")),
+                "aoe_heal": bool(cfg.get("aoe_heal")),
                 "cooldown": 3,
             }
     return totals
@@ -4838,6 +5122,8 @@ def get_user_companions_payload(
                     "heal_pct": round(cfg["heal_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["heal_pct"] > 0 else 0.0,
                     "dmg_pct": round(cfg["dmg_pct"] * (1.0 + (lvl - 1) * 0.08), 1) if cfg["dmg_pct"] > 0 else 0.0,
                     "armor_pen_pct": int(round(cfg["armor_pen"] * 100)),
+                    "aoe_dmg": bool(cfg.get("aoe_dmg")),
+                    "aoe_heal": bool(cfg.get("aoe_heal")),
                 }
             collections[kind].append(entry)
             if eq:

@@ -348,6 +348,8 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .game-icon.sm { width: 24px; height: 24px; }
 .game-icon.md { width: 34px; height: 34px; }
 .game-icon.lg { width: 52px; height: 52px; }
+.stat-ico { width: 16px; height: 16px; vertical-align: -3px; object-fit: contain; display: inline-block; flex-shrink: 0; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+.stage-done-dot { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 999px; background: rgba(16,185,129,.22); border: 1px solid #34d399; color: #34d399; font-size: .65rem; font-weight: 900; vertical-align: middle; margin-right: 3px; }
 .nav-btn .game-icon, .nav-btn img { width: 34px; height: 34px; }
 
 /* ===== Sticky кнопка профиля, фиксированный Блиц Охоты, итоги боя и Арена ===== */
@@ -517,7 +519,16 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .rune-socket-stat { font-size: .61rem; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .rune-svg { width: 30px; height: 30px; display: block; flex-shrink: 0; }
 .rune-svg.lg { width: 42px; height: 42px; }
-.rune-craft-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 6px; }
+.rune-craft-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin-top: 6px; }
+.rune-craft-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 3px !important; line-height: 1.15; min-width: 0; }
+.rune-craft-btn b { font-size: .72rem; white-space: nowrap; }
+.rune-craft-btn small { font-size: .63rem; opacity: .92; font-weight: 700; }
+.rune-craft-btn .game-icon.sm { width: 14px; height: 14px; }
+.rune-summary-box { background: #0a0e17; border: 1px solid var(--border); border-radius: 10px; padding: 8px; margin-bottom: 8px; text-align: left; }
+.rune-summary-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.rune-sum-pill { font-size: .68rem; background: rgba(15,23,42,.9); border: 1px solid var(--border); border-radius: 999px; padding: 2px 7px; white-space: nowrap; }
+.rune-summary-types { display: flex; flex-wrap: wrap; gap: 4px; }
+.rune-sum-type { font-size: .64rem; color: #cbd5e1; background: #121826; border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; white-space: nowrap; }
 .rune-inv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .rune-inv-card { background: #0a0e17; border: 1.5px solid var(--border); border-radius: 10px; padding: 8px; display: flex; align-items: center; gap: 7px; cursor: pointer; text-align: left; color: var(--text); min-width: 0; }
 .rune-inv-card:active { transform: scale(.98); }
@@ -584,11 +595,20 @@ h2.sec { font-size: .98rem; margin: 2px 2px 9px; display: flex; align-items: cen
 .showcase-ratings { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: .63rem; color: #cbd5e1; }
 .showcase-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin-bottom: 8px; }
 .showcase-src { background: #0a0e17; border: 1px solid var(--border); border-radius: 9px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center; gap: 4px; font-size: .68rem; color: var(--text); min-width: 0; text-align: left; }
-.showcase-src.link { cursor: pointer; border-color: rgba(16,185,129,.42); transition: border-color .15s, transform .1s; }
-.showcase-src.link:active { transform: scale(.98); }
 .showcase-src small { color: var(--muted); font-size: .63rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .showcase-src b { color: #e2e8f0; font-size: .72rem; white-space: nowrap; }
-.showcase-src.link b { color: #6ee7b7; }
+.showcase-clan { display: flex; align-items: center; gap: 4px; font-size: .63rem; color: #a7f3d0; margin-top: 2px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.showcase-clan .game-icon.sm { width: 14px; height: 14px; }
+.ava-editable { position: relative; padding: 0; cursor: pointer; display: block; }
+.ava-editable:active { transform: scale(.97); }
+.ava-edit-badge { position: absolute; right: 2px; bottom: 2px; width: 20px; height: 20px; border-radius: 999px; background: rgba(9,11,16,.88); border: 1px solid rgba(250,204,21,.75); color: #fde68a; display: flex; align-items: center; justify-content: center; pointer-events: none; box-shadow: 0 2px 6px rgba(0,0,0,.6); }
+.ava-edit-badge svg { width: 11px; height: 11px; display: block; }
+.lord-custom-ava { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar-upload-box { background: #0a0e17; border: 1px dashed rgba(16,185,129,.5); border-radius: 11px; padding: 10px; margin-bottom: 10px; text-align: center; }
+.avatar-file-label { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; padding: 8px 10px; border-radius: 9px; background: linear-gradient(135deg, #10b981, #059669); color: #021c11; font-weight: 800; font-size: .78rem; cursor: pointer; }
+.comp-view-list { display: flex; flex-direction: column; gap: 7px; max-height: 58vh; overflow-y: auto; margin-bottom: 10px; }
+.comp-view-row { background: #0a0e17; border: 1.5px solid var(--border); border-radius: 10px; padding: 8px 9px; display: flex; align-items: flex-start; gap: 8px; min-width: 0; text-align: left; }
+.comp-view-badge { font-size: .6rem; font-weight: 800; color: #34d399; background: rgba(16,185,129,.16); border: 1px solid rgba(16,185,129,.45); border-radius: 999px; padding: 1px 6px; white-space: nowrap; flex-shrink: 0; }
 .showcase-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
 .showcase-stat { background: #0a0e17; border: 1px solid var(--border); border-radius: 8px; padding: 5px 7px; display: flex; justify-content: space-between; align-items: center; font-size: .7rem; }
 .showcase-more { margin-top: 7px; background: rgba(9,13,22,.72); border: 1px solid var(--border); border-radius: 9px; padding: 6px 8px; font-size: .69rem; }

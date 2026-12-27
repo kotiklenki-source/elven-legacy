@@ -8,7 +8,7 @@ const CAMPAIGN_ENERGY_COST = 10;
 const HUNT_ENERGY_COST = 10;
 
 const ELEMENTS = {
-  common:   { id: 'common',   name: 'Базовый',  emoji: '🌿', color: '#10b981', mult: 1.0,  strongVs: null,       passive: 'Регенерация леса: +5% HP каждый ход',        fx: { regen: 0.05 } },
+  common:   { id: 'common',   name: 'Базовый',  emoji: '🌳', color: '#10b981', mult: 1.0,  strongVs: null,       passive: 'Регенерация леса: +5% HP каждый ход',        fx: { regen: 0.05 } },
   frost:    { id: 'frost',    name: 'Ледяной',  emoji: '❄️', color: '#38bdf8', mult: 1.25, strongVs: 'infernal', passive: 'Мороз: урон −20%, Стойкость +12%',          fx: { dmgReduce: 0.2, resilience: 0.12 } },
   infernal: { id: 'infernal', name: 'Огненный', emoji: '🔥', color: '#f97316', mult: 1.3,  strongVs: 'frost',    passive: 'Пламя: +25% критического урона',             fx: { critDmg: 0.25 } },
   ancient:  { id: 'ancient',  name: 'Древний',  emoji: '☀️', color: '#eab308', mult: 1.35, strongVs: 'void',     passive: 'Свет: лечит раненого союзника при атаке',    fx: { allyHeal: 0.3 } },
@@ -216,7 +216,7 @@ const TRAINING_STATS = [
   { key: 'hp',      icon: '❤️', name: 'Здоровье Лорда',        cap: Infinity, baseGold: 118, stepGold: 46, desc: '+65 HP Лорду и +20 HP отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
   { key: 'atk',     icon: '⚔️', name: 'Атака Лорда',           cap: Infinity, baseGold: 124, stepGold: 50, desc: '+12 Атаки Лорду и +4 Атаки отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
   { key: 'armor',   icon: '🛡️', name: 'Защита Лорда',          cap: Infinity, baseGold: 110, stepGold: 42, desc: '+5 Защиты Лорду и +2 Брони отряду за ур. (каждый 5-й ур. за 🟨 даёт ×2 прирост)' },
-  { key: 'crit',    icon: '💎', name: 'Дар Древних (Крит)',     cap: MAX_CRIT_TRAINING, baseGold: 182, stepGold: 65, desc: 'Лорд: +0.2% Крита и +1% К.урона · Армия: +0.35% Крита и +1.5% К.урона (каждый 5-й ур. ×2 К.урон)' }
+  { key: 'crit',    icon: '🎯', name: 'Дар Древних (Крит)',     cap: MAX_CRIT_TRAINING, baseGold: 182, stepGold: 65, desc: 'Лорд: +0.2% Крита и +1% К.урона · Армия: +0.35% Крита и +1.5% К.урона (каждый 5-й ур. ×2 К.урон)' }
 ];
 
 const LORD_TALENT_MAX_LVL = 20;
@@ -230,11 +230,18 @@ const LORD_TALENT_NODES = [
 
 /* Кланы */
 const PRESET_CLANS = [
-  { id: 'sylvan', icon: '🌿', name: 'Стражи Вечного Леса',      level: 2, members: 18, motto: 'Хранители древних троп и изумрудных крон' },
-  { id: 'ash',    icon: '🔥', name: 'Клинки Расколотого Пепла', level: 3, members: 22, motto: 'Пламя и сталь — первые в рейдах и на Арене' },
-  { id: 'void',   icon: '🔮', name: 'Орден Звёздной Бездны',    level: 1, members: 9,  motto: 'Тайные знания Разломов и магия Теней' }
+  { id: 'sylvan', icon: 'resources/guild_badge.webp', name: 'Стражи Вечного Леса',      level: 2, members: 18, motto: 'Хранители древних троп и изумрудных крон' },
+  { id: 'ash',    icon: 'battle/guild_banner.webp',   name: 'Клинки Расколотого Пепла', level: 3, members: 22, motto: 'Пламя и сталь — первые в рейдах и на Арене' },
+  { id: 'void',   icon: 'battle/alliance_seal.webp',  name: 'Орден Звёздной Бездны',    level: 1, members: 9,  motto: 'Тайные знания Разломов и магия Теней' }
 ];
-const CLAN_EMBLEMS = ['🦅', '🐺', '🐉', '🌙', '🌿', '🔥'];
+const CLAN_EMBLEMS = [
+  'resources/guild_badge.webp',
+  'battle/guild_banner.webp',
+  'battle/alliance_seal.webp',
+  'companions/mount_wolf.webp',
+  'companions/mount_dragon.webp',
+  'companions/pet_phoenix.webp'
+];
 const CLAN_MAX_DAILY_DONATIONS = 3;
 const CLAN_DONATIONS = [
   { key: 'gold',   title: 'Взнос Золотом',    costText: '300 🪙',          clanXp: 45,  contrib: 15, rewardText: '+15 ⚡ Энергии' },
